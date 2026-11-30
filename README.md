@@ -24,7 +24,11 @@ Port extras: per-team jersey colours, widescreen (the rink view widens up to 21:
 rendering at up to 60 fps (the original updates the match only about 9 times a second; the port
 keeps that rate and interpolates between steps).
 
-**In progress:** League Play, Game Options, Modify Lines / Playbook, joystick/gamepad support, sound effects.
+Also ported: **League Play** (seasons, schedule, playoffs, standings, GM functions; files saved like the original), **Game Options** (saved to GPARMS.BIN), the pre-game and coach menus with Modify Lines, **gamepads** (up to 2, as the original's joysticks; Adjust Joystick), and the PC-speaker **sound effects** (`--sfx none` to mute).
+
+**Still in progress:** Playbook, the league Trade/Move/Retire/Coach Functions screens.
+
+Tests: `python tools/regress.py` (headless baseline, 20 scenarios; see [docs/testing.md](docs/testing.md)).
 
 Engine:
 
