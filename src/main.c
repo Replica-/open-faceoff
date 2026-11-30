@@ -55,7 +55,8 @@ static void play_track(int i) {
 static void usage(void) {
   SDL_Log("usage: faceoff [options]\n"
           "  --data DIR        folder with the original game files\n"
-          "  --music opl       built-in OPL3 FM synth (default)\n"
+          "  --music adlib     built-in OPL3 synth with the game's own AdLib instruments (default)\n"
+          "  --music opl       built-in OPL3 synth with a General MIDI bank\n"
           "  --music midi      a MIDI output device (Windows)\n"
           "  --music none      no music\n"
           "  --midi-device N   which MIDI device (see --list-midi); default is the system default\n"
@@ -63,6 +64,7 @@ static void usage(void) {
           "  --opl-bank N      libADLMIDI instrument bank (default 0)\n"
           "  --list-midi       list MIDI output devices and exit\n"
           "  --render-wav SONG OUT.wav   render a song through the OPL synth and exit\n"
+          "                    (put --music opl before it for the General MIDI bank)\n"
           "  --headless        no window, no audio: run a fixed number of frames and exit\n"
           "  --frames N        headless: frames to run (default 120)\n"
           "  --fps N           headless: simulated display rate (default 60)\n"
@@ -108,7 +110,7 @@ static int run_headless(const RunConfig *rc) {
 }
 
 int main(int argc, char **argv) {
-  MusicConfig mcfg = { .backend = MUSIC_OPL, .adl_bank = 0, .midi_device = -1 };
+  MusicConfig mcfg = { .backend = MUSIC_ADLIB, .adl_bank = 0, .midi_device = -1 };
   const char *data_arg = NULL;
   RunConfig rc = { .frames = 120, .fps = 60, .out_w = 1920, .out_h = 1080 };
 
@@ -124,7 +126,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--shot-every") && next) rc.shot_every = atoi(argv[++i]);
     else if (!strcmp(a, "--music") && next) {
       i++;
-      if (!strcmp(next, "opl")) mcfg.backend = MUSIC_OPL;
+      if (!strcmp(next, "adlib")) mcfg.backend = MUSIC_ADLIB;
+      else if (!strcmp(next, "opl")) mcfg.backend = MUSIC_OPL;
       else if (!strcmp(next, "midi")) mcfg.backend = MUSIC_DEVICE;
       else if (!strcmp(next, "none")) mcfg.backend = MUSIC_NONE;
       else { usage(); return 2; }
@@ -133,7 +136,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--mt32")) { mcfg.mt32 = true; mcfg.backend = MUSIC_DEVICE; }
     else if (!strcmp(a, "--opl-bank") && next) mcfg.adl_bank = atoi(argv[++i]);
     else if (!strcmp(a, "--render-wav") && i + 2 < argc) {
-      bool ok = music_render_wav(argv[i + 1], argv[i + 2], mcfg.adl_bank);
+      bool ok = music_render_wav(argv[i + 1], argv[i + 2], &mcfg);
       SDL_Log("%s %s -> %s", ok ? "rendered" : "FAILED", argv[i + 1], argv[i + 2]);
       return ok ? 0 : 1;
     }

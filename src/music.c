@@ -48,9 +48,87 @@ static SDL_AudioStream *s_stream;
 static SDL_Thread   *s_thread;
 static SDL_AtomicInt s_thread_run;
 
-/* ---- output with MT-32 handling ---- */
+/* ---- game AdLib voices (SysEx manufacturer 7A, the game's own AdLib driver) ----
+ * Message: F0 7A cmd reclen record... F7, records of `reclen` bytes each.
+ *   cmd 0 (6 bytes):  channel, ?, ?, voices, instrument slot, flags   (handler 1c26:0dc6)
+ *   cmd 1 (12 bytes): slot, then 11 bytes of 7-bit-packed OPL registers (unpacked at 1c26:1304)
+ * The driver plays channel 10 like any other channel: one pitched FM voice, no drum kit. Synths
+ * treat channel 10 as drums, so in this mode it is moved to channel 16, which the songs don't use. */
 
-static void send_short(uint8_t st, uint8_t d1, uint8_t d2) { s_out.short_msg(s_out.ud, st, d1, d2); }
+#define DRUM_CH  9
+#define SPARE_CH 15
+
+static uint8_t  s_chan_slot[16];   /* 0xFF = no game voice for this channel */
+static OplVoice s_slot_voice[128];
+static bool     s_slot_ok[128];
+static uint16_t s_game_chans;      /* channels currently playing a game voice */
+static bool     s_drum_moved;
+
+static void reset_song_state(void) {
+  /* Channels that used a game voice go back to the normal bank. */
+  for (uint8_t ch = 0; ch < 16; ch++)
+    if (s_game_chans & (1u << ch)) {
+      uint8_t t = ch == DRUM_CH && s_drum_moved ? SPARE_CH : ch;
+      s_out.short_msg(s_out.ud, 0xB0 | t, 0, 0);
+      s_out.short_msg(s_out.ud, 0xB0 | t, 32, 0);
+    }
+  memset(s_chan_slot, 0xFF, sizeof s_chan_slot);
+  memset(s_slot_ok, 0, sizeof s_slot_ok);
+  s_game_chans = 0;
+  s_drum_moved = false;
+}
+
+static void send_short(uint8_t st, uint8_t d1, uint8_t d2) {
+  if (s_drum_moved && st < 0xF0 && (st & 15) == DRUM_CH) st = (st & 0xF0) | SPARE_CH;
+  s_out.short_msg(s_out.ud, st, d1, d2);
+}
+
+static void unpack_voice(const uint8_t *s, OplVoice *v) {
+  v->m20 = (uint8_t)(s[0] | (s[4] & 0x40) << 1);
+  v->m60 = (uint8_t)((s[1] & 0x78) << 1 | (s[2] & 0x0F));
+  v->m40 = (uint8_t)((s[2] & 0x60) << 1 | (s[5] & 0x3F));
+  v->m80 = (uint8_t)((s[3] & 0x78) << 1 | (s[4] & 0x0F));
+  v->mE0 = s[1] & 3;
+  v->c0  = (uint8_t)((s[3] & 7) << 1); /* feedback; connection is always FM */
+  v->c20 = (uint8_t)(s[6] | (s[10] & 0x40) << 1);
+  v->c60 = (uint8_t)((s[7] & 0x78) << 1 | (s[8] & 0x0F));
+  v->c40 = (uint8_t)((s[8] & 0x60) << 1); /* key scale only; level comes from note volume */
+  v->c80 = (uint8_t)((s[9] & 0x78) << 1 | (s[10] & 0x0F));
+  v->cE0 = s[7] & 3;
+}
+
+static void apply_game_voice(uint8_t ch) {
+  uint8_t slot = s_chan_slot[ch];
+  if (slot == 0xFF || !s_slot_ok[slot & 127]) return;
+  if (ch == DRUM_CH) s_drum_moved = true;
+  uint8_t target = ch == DRUM_CH ? SPARE_CH : ch;
+  SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "adlib channel %d -> game voice slot %d", ch + 1, slot);
+  s_out.set_voice(s_out.ud, target, &s_slot_voice[slot & 127]);
+  s_game_chans |= (uint16_t)(1u << ch);
+}
+
+static void parse_adlib(const uint8_t *body, size_t n) {
+  /* body: 7A cmd reclen records... */
+  if (n < 3) return;
+  uint8_t cmd = body[1], rl = body[2];
+  if (rl == 0) return;
+  for (size_t k = 3; k + rl <= n; k += rl) {
+    const uint8_t *r = body + k;
+    if (cmd == 0 && rl >= 5) {
+      uint8_t ch = r[0] & 15;
+      s_chan_slot[ch] = r[4] & 127;
+      apply_game_voice(ch);
+    } else if (cmd == 1 && rl >= 12) {
+      uint8_t slot = r[0] & 127;
+      unpack_voice(r + 1, &s_slot_voice[slot]);
+      s_slot_ok[slot] = true;
+      for (uint8_t ch = 0; ch < 16; ch++)
+        if (s_chan_slot[ch] == slot) apply_game_voice(ch);
+    }
+  }
+}
+
+/* ---- output with MT-32 handling ---- */
 
 static void all_notes_off(void) {
   for (uint8_t ch = 0; ch < 16; ch++) {
@@ -79,6 +157,7 @@ static void translate_roland(const uint8_t *body, size_t n) {
     case 0: s_part[part].group = data[i]; break;
     case 1:
       s_part[part].timbre = data[i];
+      if (s_game_chans & (1u << ch)) break; /* the game's own AdLib voice wins */
       if (s_part[part].group < 2) { /* preset banks only; memory/rhythm timbres have no GM match */
         uint8_t gm = k_mt32_to_gm[(s_part[part].group * 64 + data[i]) & 127];
         SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION, "mt32 part %d timbre %c-%02d -> GM program %d on channel %d",
@@ -96,7 +175,8 @@ static void send_sysex(const MidiEvent *e) {
   if (e->status != 0xF0 || e->len + 1 > sizeof msg) return;
   const uint8_t *body = e->data;
   size_t n = e->len && body[e->len - 1] == 0xF7 ? e->len - 1 : e->len;
-  if (n < 1 || body[0] != 0x41) return; /* non-Roland messages are for the game's own drivers */
+  if (n >= 1 && body[0] == 0x7A && s_out.set_voice) { parse_adlib(body, n); return; }
+  if (n < 1 || body[0] != 0x41) return; /* other IDs are the game's other drivers (speaker, Tandy) */
   if (s_out.takes_mt32_sysex) {
     msg[0] = 0xF0;
     memcpy(msg + 1, body, n);
@@ -110,6 +190,7 @@ static void send_sysex(const MidiEvent *e) {
 /* ---- sequencer (caller holds s_lock) ---- */
 
 static void seq_rewind(void) {
+  reset_song_state();
   s_seq.pos = 0;
   s_seq.tick = 0;
   s_seq.tempo = 500000;
@@ -220,7 +301,7 @@ bool music_init(const MusicConfig *cfg) {
   }
   if (!s_have_out) {
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { SDL_Log("music: no audio: %s", SDL_GetError()); return false; }
-    s_have_out = midiout_open_adlmidi(&s_out, cfg->adl_bank, 48000);
+    s_have_out = midiout_open_adlmidi(&s_out, cfg->adl_bank, 48000, cfg->backend == MUSIC_ADLIB);
     if (!s_have_out) return false;
   }
 
@@ -272,11 +353,14 @@ void music_stop(void) {
   SDL_UnlockMutex(s_lock);
 }
 
-bool music_render_wav(const char *song, const char *wav_path, int adl_bank) {
+bool music_render_wav(const char *song, const char *wav_path, const MusicConfig *cfg) {
   if (s_have_out) return false;
   MidiFile mf;
   if (!load_song(&mf, song)) return false;
-  if (!midiout_open_adlmidi(&s_out, adl_bank, 48000)) { midifile_free(&mf); return false; }
+  if (!midiout_open_adlmidi(&s_out, cfg->adl_bank, 48000, cfg->backend != MUSIC_OPL)) {
+    midifile_free(&mf);
+    return false;
+  }
   s_have_out = true;
   s_seq = (Sequencer){ .file = mf, .playing = true };
   seq_rewind();

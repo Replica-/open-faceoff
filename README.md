@@ -17,12 +17,13 @@ puck, with a camera that follows the puck) exercises the frame pipeline:
 - **Frame rate:** the simulation runs at a fixed tick (`GAME_TICK_HZ`). Rendering runs at display
   rate (vsync) and interpolates between the last two ticks.
 
-- **Music:** plays the game's MIDI music (written for a Roland MT-32) through a built-in OPL3 synth,
-  a Windows MIDI device, or a real or emulated MT-32. See [docs/music.md](docs/music.md).
+- **Music:** plays the game's MIDI music. By default it uses a built-in OPL3 synth with the game's
+  own AdLib instruments. It can also play through a General MIDI bank, a Windows MIDI device, or a
+  real or emulated MT-32. See [docs/music.md](docs/music.md).
 
 Keys: `F2` widescreen on/off, `F11` fullscreen, `M` next music track, `N` stop music, `Esc` quit.
 
-Options: `--music opl|midi|none`, `--midi-device N`, `--mt32`, `--list-midi`, `--opl-bank N`, `--data DIR`.
+Options: `--music adlib|opl|midi|none`, `--midi-device N`, `--mt32`, `--list-midi`, `--opl-bank N`, `--data DIR`.
 
 ## Build (Windows, MSYS2 UCRT64)
 
