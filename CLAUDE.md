@@ -10,4 +10,6 @@ are portability, widescreen, and high frame rates.
 - Rendering model: 8-bit framebuffer, 200 lines high, variable width (320..480). Game code draws in original
   320-wide coordinates plus `VID_ORIGIN_X()`. The sim runs at a fixed `GAME_TICK_HZ`; render interpolates with `alpha`.
   `GAME_TICK_HZ` is a placeholder until the original tick rate is recovered from the EXE.
+- Music: `src/music.c` (sequencer + MT-32->GM translation), `midi_file.c` (SMF parser), `midi_adl.c` (libADLMIDI OPL3),
+  `midi_win.c` (winmm). Notes are in `docs/music.md`. Check changes offline with `faceoff --render-wav SONG out.wav`.
 - `src/game.c` is a placeholder test rink. It will be replaced as real game logic is reimplemented.

@@ -11,15 +11,23 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+pkg_check_modules(ADLMIDI REQUIRED IMPORTED_TARGET libADLMIDI) # mingw-w64-ucrt-x86_64-libadlmidi
 
 add_executable(faceoff
   src/main.c
   src/video.c
   src/game.c
+  src/music.c
+  src/midi_file.c
+  src/midi_adl.c
+  src/midi_win.c
 )
 
 target_include_directories(faceoff PRIVATE src)
-target_link_libraries(faceoff PRIVATE PkgConfig::SDL3)
+target_link_libraries(faceoff PRIVATE PkgConfig::SDL3 PkgConfig::ADLMIDI)
+if(WIN32)
+  target_link_libraries(faceoff PRIVATE winmm)
+endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(faceoff PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -31,9 +39,12 @@ endif()
 
 # Copy SDL3.dll next to the exe so it runs from Explorer / VS Code without MSYS2 on PATH.
 if(WIN32)
-  find_file(SDL3_DLL SDL3.dll HINTS ${SDL3_PREFIX}/bin)
-  if(SDL3_DLL)
-    add_custom_command(TARGET faceoff POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SDL3_DLL} $<TARGET_FILE_DIR:faceoff>)
-  endif()
+  foreach(dll SDL3.dll libADLMIDI.dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
+    string(MAKE_C_IDENTIFIER ${dll} var)
+    find_file(DLL_${var} ${dll} HINTS ${SDL3_PREFIX}/bin NO_CACHE)
+    if(DLL_${var})
+      add_custom_command(TARGET faceoff POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DLL_${var}} $<TARGET_FILE_DIR:faceoff>)
+    endif()
+  endforeach()
 endif()
