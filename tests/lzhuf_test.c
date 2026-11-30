@@ -9,14 +9,16 @@
 
 #include "lzhuf.h"
 
+#include <SDL3/SDL.h>
+
 static int check(const char *packed, const char *want_path) {
   size_t got_n = 0, want_n = 0;
   uint8_t *got = lzhuf_load_file(packed, &got_n);
   uint8_t *want = file_read_all(want_path, &want_n);
   int ok = got && want && got_n == want_n && !memcmp(got, want, got_n);
   printf("%-4s %s -> %s (%zu / %zu bytes)\n", ok ? "OK" : "FAIL", packed, want_path, got_n, want_n);
-  free(got);
-  free(want);
+  SDL_free(got);
+  SDL_free(want);
   return ok;
 }
 

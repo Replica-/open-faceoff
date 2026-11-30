@@ -1,5 +1,7 @@
 #include "lzhuf.h"
 
+#include <SDL3/SDL.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,9 +111,9 @@ uint8_t *lzhuf_unpack(const uint8_t *in, size_t in_size, size_t *out_size) {
   if (size > (1u << 24)) return NULL;
   if (!s_d_len[0]) make_tables();
 
-  Lzh *z = calloc(1, sizeof *z);
-  uint8_t *out = malloc(size ? size : 1);
-  if (!z || !out) { free(z); free(out); return NULL; }
+  Lzh *z = SDL_calloc(1, sizeof *z);
+  uint8_t *out = SDL_malloc(size ? size : 1);
+  if (!z || !out) { SDL_free(z); SDL_free(out); return NULL; }
   z->data = in; z->size = in_size; z->pos = 4;
   start_huff(z);
 
@@ -143,7 +145,7 @@ uint8_t *lzhuf_unpack(const uint8_t *in, size_t in_size, size_t *out_size) {
       }
     }
   }
-  free(z);
+  SDL_free(z);
   *out_size = size;
   return out;
 }
@@ -154,8 +156,8 @@ uint8_t *file_read_all(const char *path, size_t *size) {
   fseek(f, 0, SEEK_END);
   long n = ftell(f);
   fseek(f, 0, SEEK_SET);
-  uint8_t *buf = n > 0 ? malloc((size_t)n) : NULL;
-  if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); buf = NULL; }
+  uint8_t *buf = n > 0 ? SDL_malloc((size_t)n) : NULL;
+  if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n) { SDL_free(buf); buf = NULL; }
   fclose(f);
   if (buf) *size = (size_t)n;
   return buf;
@@ -166,6 +168,6 @@ uint8_t *lzhuf_load_file(const char *path, size_t *out_size) {
   uint8_t *raw = file_read_all(path, &n);
   if (!raw) return NULL;
   uint8_t *out = lzhuf_unpack(raw, n, out_size);
-  free(raw);
+  SDL_free(raw);
   return out;
 }

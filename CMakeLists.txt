@@ -44,6 +44,7 @@ endif()
 enable_testing()
 add_executable(lzhuf_test tests/lzhuf_test.c src/lzhuf.c)
 target_include_directories(lzhuf_test PRIVATE src)
+target_link_libraries(lzhuf_test PRIVATE PkgConfig::SDL3)
 add_test(NAME lzhuf COMMAND lzhuf_test ${CMAKE_SOURCE_DIR}/game ${CMAKE_SOURCE_DIR}/build/unpacked)
 
 # Copy SDL3.dll next to the exe so it runs from Explorer / VS Code without MSYS2 on PATH.

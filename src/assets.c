@@ -26,7 +26,7 @@ bool pic_load(Picture *pic, const char *path) {
   pic->h = (int)u16(d + p + 6);
   const uint8_t *table = d + p + 8;
   const uint8_t *end = d + n;
-  pic->pixels = calloc((size_t)pic->w * pic->h, 1);
+  pic->pixels = SDL_calloc((size_t)pic->w * pic->h, 1);
   if (!pic->pixels) goto done;
 
   /* Each column: PackBits, top to bottom. */
@@ -45,13 +45,13 @@ bool pic_load(Picture *pic, const char *path) {
   }
   ok = true;
 done:
-  free(d);
+  SDL_free(d);
   if (!ok) pic_free(pic);
   return ok;
 }
 
 void pic_free(Picture *pic) {
-  free(pic->pixels);
+  SDL_free(pic->pixels);
   memset(pic, 0, sizeof *pic);
 }
 
@@ -75,11 +75,11 @@ bool bank_load(SpriteBank *bank, const char *path) {
   size_t n = 0;
   uint8_t *d = lzhuf_load_file(path, &n);
   if (!d) { SDL_Log("bank_load: can't read %s", path); return false; }
-  if (n < 8 || d[0] != 1 || d[1] != 0x13) { SDL_Log("bank_load: %s is not an MCGA sprite bank", path); free(d); return false; }
+  if (n < 8 || d[0] != 1 || d[1] != 0x13) { SDL_Log("bank_load: %s is not an MCGA sprite bank", path); SDL_free(d); return false; }
   int count = (int)u16(d + 2);
   size_t base = 8 + (size_t)count * 8;
-  if (base + u32(d + 4) != n) { SDL_Log("bank_load: %s: bad size", path); free(d); return false; }
-  bank->sprites = calloc((size_t)count, sizeof(Sprite));
+  if (base + u32(d + 4) != n) { SDL_Log("bank_load: %s: bad size", path); SDL_free(d); return false; }
+  bank->sprites = SDL_calloc((size_t)count, sizeof(Sprite));
   bank->blob = d;
   for (int i = 0; i < count; i++) {
     const uint8_t *e = d + 8 + i * 8;
@@ -97,8 +97,8 @@ bool bank_load(SpriteBank *bank, const char *path) {
 }
 
 void bank_free(SpriteBank *bank) {
-  free(bank->sprites);
-  free(bank->blob);
+  SDL_free(bank->sprites);
+  SDL_free(bank->blob);
   memset(bank, 0, sizeof *bank);
 }
 
