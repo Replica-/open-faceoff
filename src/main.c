@@ -1,5 +1,6 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,16 +61,66 @@ static void usage(void) {
           "  --mt32            the MIDI device is an MT-32 or Munt: send the game's MT-32 SysEx as-is\n"
           "  --opl-bank N      libADLMIDI instrument bank (default 0)\n"
           "  --list-midi       list MIDI output devices and exit\n"
-          "  --render-wav SONG OUT.wav   render a song through the OPL synth and exit");
+          "  --render-wav SONG OUT.wav   render a song through the OPL synth and exit\n"
+          "  --headless        no window, no audio: run a fixed number of frames and exit\n"
+          "  --frames N        headless: frames to run (default 120)\n"
+          "  --fps N           headless: simulated display rate (default 60)\n"
+          "  --size WxH        headless: pretend display size for widescreen (default 1920x1080)\n"
+          "  --narrow          4:3 only (no widescreen)\n"
+          "  --screenshot P.bmp  headless: save the last frame\n"
+          "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...");
+}
+
+typedef struct {
+  bool headless, narrow;
+  int frames, fps, out_w, out_h, shot_every;
+  const char *screenshot;
+} RunConfig;
+
+static void save_numbered(const char *path, int frame) {
+  char buf[1200];
+  const char *dot = strrchr(path, '.');
+  int stem = dot ? (int)(dot - path) : (int)strlen(path);
+  SDL_snprintf(buf, sizeof buf, "%.*s_%04d.bmp", stem, path, frame);
+  vid_save_bmp(buf);
+}
+
+/* Deterministic run: the clock advances exactly 1/fps per frame. */
+static int run_headless(const RunConfig *rc) {
+  const double tick_seconds = 1.0 / GAME_TICK_HZ, frame_seconds = 1.0 / rc->fps;
+  double accum = 0.0;
+  int ticks = 0;
+  for (int f = 0; f < rc->frames; f++) {
+    accum += frame_seconds;
+    while (accum >= tick_seconds) { game_tick(); ticks++; accum -= tick_seconds; }
+    game_render(accum / tick_seconds);
+    if (rc->screenshot && rc->shot_every > 0 && f % rc->shot_every == 0) save_numbered(rc->screenshot, f);
+    if (f + 1 < rc->frames) vid_present(); /* applies widescreen width for the next frame */
+  }
+  SDL_Log("headless: %d frames at %d fps, %d ticks, framebuffer %dx%d, checksum %08x",
+          rc->frames, rc->fps, ticks, g_fb.width, VID_H, vid_checksum());
+  if (rc->screenshot) {
+    if (!vid_save_bmp(rc->screenshot)) return 1;
+    SDL_Log("headless: saved %s", rc->screenshot);
+  }
+  return 0;
 }
 
 int main(int argc, char **argv) {
   MusicConfig mcfg = { .backend = MUSIC_OPL, .adl_bank = 0, .midi_device = -1 };
   const char *data_arg = NULL;
+  RunConfig rc = { .frames = 120, .fps = 60, .out_w = 1920, .out_h = 1080 };
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i], *next = i + 1 < argc ? argv[i + 1] : NULL;
     if (!strcmp(a, "--data") && next) data_arg = argv[++i];
+    else if (!strcmp(a, "--headless")) rc.headless = true;
+    else if (!strcmp(a, "--narrow")) rc.narrow = true;
+    else if (!strcmp(a, "--frames") && next) rc.frames = atoi(argv[++i]);
+    else if (!strcmp(a, "--fps") && next) rc.fps = atoi(argv[++i]) > 0 ? atoi(argv[i]) : 60;
+    else if (!strcmp(a, "--size") && next) { i++; if (sscanf(next, "%dx%d", &rc.out_w, &rc.out_h) != 2) { usage(); return 2; } }
+    else if (!strcmp(a, "--screenshot") && next) rc.screenshot = argv[++i];
+    else if (!strcmp(a, "--shot-every") && next) rc.shot_every = atoi(argv[++i]);
     else if (!strcmp(a, "--music") && next) {
       i++;
       if (!strcmp(next, "opl")) mcfg.backend = MUSIC_OPL;
@@ -97,15 +148,29 @@ int main(int argc, char **argv) {
   }
 
   if (!find_data_dir(data_arg)) {
+    if (rc.headless) { SDL_Log("can't find the original game files (FACEOFF.EXE); pass --data DIR"); return 1; }
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Face Off!",
                              "Can't find the original game files (FACEOFF.EXE).\n"
                              "Put them in a 'game' folder or pass --data DIR.", NULL);
     return 1;
   }
 
+  if (rc.headless) {
+    vid_init_headless(rc.out_w, rc.out_h);
+    vid_set_widescreen(!rc.narrow);
+    if (!game_init(s_data_dir)) return 1;
+    int rcode = run_headless(&rc);
+    game_shutdown();
+    vid_shutdown();
+    return rcode;
+  }
+
   if (!vid_init("Face Off!")) return 1;
-  vid_set_widescreen(true);
-  game_init();
+  vid_set_widescreen(!rc.narrow);
+  if (!game_init(s_data_dir)) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Face Off!", "Can't load the game's graphics (MAINRINK.PMC / PLAYERS.PMS).", NULL);
+    return 1;
+  }
 
   if (!music_init(&mcfg)) SDL_Log("music: disabled");
   int track = 0;
@@ -148,6 +213,7 @@ int main(int argc, char **argv) {
   }
 
   music_shutdown();
+  game_shutdown();
   vid_shutdown();
   return 0;
 }

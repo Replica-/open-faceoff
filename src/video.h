@@ -22,6 +22,12 @@ extern Framebuffer g_fb;
 #define VID_ORIGIN_X() ((g_fb.width - VID_BASE_W) / 2)
 
 bool vid_init(const char *title);
+/* No window: frames stay in g_fb. out_w/out_h is the pretend display size that
+ * decides the widescreen framebuffer width (e.g. 1920x1080 -> 426 wide). */
+bool vid_init_headless(int out_w, int out_h);
+bool vid_is_headless(void);
+bool vid_save_bmp(const char *path);  /* current framebuffer, native size */
+uint32_t vid_checksum(void);          /* hash of the current frame */
 void vid_shutdown(void);
 void vid_set_widescreen(bool on);
 bool vid_is_widescreen(void);

@@ -1,50 +1,95 @@
-/* Placeholder game: a test rink with a bouncing puck.
- * It exists to exercise the frame pipeline (widescreen framebuffer,
- * fixed tick + interpolated rendering) until real game code replaces it. */
+/* Test scene on the real assets: the 848-pixel MAINRINK playfield with a
+ * camera that follows the puck, plus an animated skater. It exercises asset
+ * loading, sprite drawing, widescreen (more rink is visible) and interpolated
+ * rendering until real game logic replaces it. */
 #include "game.h"
+
+#include <SDL3/SDL.h>
+#include <math.h>
+
+#include "assets.h"
 #include "video.h"
 
-enum { C_BLACK, C_ICE, C_BOARD, C_RED, C_BLUE, C_PUCK, C_CROWD };
+static Picture    s_rink;
+static SpriteBank s_players;
 
-typedef struct { double x, y, vx, vy; } Puck;
-static Puck s_prev, s_cur;
+typedef struct { double x, y, vx, vy; } Body;
+static Body s_puck[2], s_skater[2]; /* [0] previous tick, [1] current */
+static int  s_tick;
 
-void game_init(void) {
-  vid_set_vga_color(C_BLACK, 0, 0, 0);
-  vid_set_vga_color(C_ICE, 56, 60, 63);
-  vid_set_vga_color(C_BOARD, 50, 40, 20);
-  vid_set_vga_color(C_RED, 50, 5, 5);
-  vid_set_vga_color(C_BLUE, 5, 10, 50);
-  vid_set_vga_color(C_PUCK, 4, 4, 4);
-  vid_set_vga_color(C_CROWD, 14, 12, 18);
-  s_cur = (Puck){ 160, 100, 6.0, 4.0 };
-  s_prev = s_cur;
+/* Rough ice limits in rink-picture coordinates. */
+#define ICE_X0 40
+#define ICE_X1 808
+#define ICE_Y0 40
+#define ICE_Y1 190
+
+/* Banks hold east-facing frames only; west is drawn mirrored. */
+static const char *k_skate_east[] = { "wea0", "wea1", "wea2", "wea3", "wea4", "wea5" };
+
+bool game_init(const char *data_dir) {
+  char path[1100];
+  SDL_snprintf(path, sizeof path, "%sMAINRINK.PMC", data_dir);
+  if (!pic_load(&s_rink, path)) return false;
+  SDL_snprintf(path, sizeof path, "%sPLAYERS.PMS", data_dir);
+  if (!bank_load(&s_players, path)) return false;
+  pic_apply_palette(&s_rink);
+  SDL_Log("assets: MAINRINK %dx%d, PLAYERS %d sprites", s_rink.w, s_rink.h, s_players.count);
+
+  s_puck[1] = (Body){ 424, 120, 9.0, 3.5 };
+  s_skater[1] = (Body){ 300, 150, 6.0, 0 };
+  s_puck[0] = s_puck[1];
+  s_skater[0] = s_skater[1];
+  return true;
 }
 
-/* Rink in original 320x200 space. */
-#define RINK_X0 16
-#define RINK_Y0 24
-#define RINK_X1 304
-#define RINK_Y1 184
+void game_shutdown(void) {
+  pic_free(&s_rink);
+  bank_free(&s_players);
+}
 
 void game_tick(void) {
-  s_prev = s_cur;
-  s_cur.x += s_cur.vx;
-  s_cur.y += s_cur.vy;
-  if (s_cur.x < RINK_X0 + 2 || s_cur.x > RINK_X1 - 6) s_cur.vx = -s_cur.vx;
-  if (s_cur.y < RINK_Y0 + 2 || s_cur.y > RINK_Y1 - 6) s_cur.vy = -s_cur.vy;
+  s_tick++;
+  s_puck[0] = s_puck[1];
+  s_skater[0] = s_skater[1];
+
+  Body *p = &s_puck[1];
+  p->x += p->vx;
+  p->y += p->vy;
+  if (p->x < ICE_X0 || p->x > ICE_X1) { p->vx = -p->vx; p->x += 2 * p->vx; }
+  if (p->y < ICE_Y0 || p->y > ICE_Y1) { p->vy = -p->vy; p->y += 2 * p->vy; }
+
+  /* Skater chases the puck with limited acceleration, so he turns and stays near the camera. */
+  Body *s = &s_skater[1];
+  double dx = p->x - s->x, dy = p->y - s->y, d = sqrt(dx * dx + dy * dy);
+  if (d > 1) { s->vx += 1.2 * dx / d; s->vy += 1.2 * dy / d; }
+  double v = sqrt(s->vx * s->vx + s->vy * s->vy);
+  if (v > 7.5) { s->vx *= 7.5 / v; s->vy *= 7.5 / v; }
+  s->x += s->vx;
+  s->y += s->vy;
 }
 
-void game_render(double alpha) {
-  const int ox = VID_ORIGIN_X();
-  vid_clear(C_CROWD); /* widescreen margins show "crowd" */
-  vid_fill_rect(ox + RINK_X0 - 3, RINK_Y0 - 3, RINK_X1 - RINK_X0 + 6, RINK_Y1 - RINK_Y0 + 6, C_BOARD);
-  vid_fill_rect(ox + RINK_X0, RINK_Y0, RINK_X1 - RINK_X0, RINK_Y1 - RINK_Y0, C_ICE);
-  vid_fill_rect(ox + 159, RINK_Y0, 2, RINK_Y1 - RINK_Y0, C_RED);
-  vid_fill_rect(ox + 110, RINK_Y0, 3, RINK_Y1 - RINK_Y0, C_BLUE);
-  vid_fill_rect(ox + 207, RINK_Y0, 3, RINK_Y1 - RINK_Y0, C_BLUE);
+static double lerp(double a, double b, double t) { return a + (b - a) * t; }
 
-  double x = s_prev.x + (s_cur.x - s_prev.x) * alpha;
-  double y = s_prev.y + (s_cur.y - s_prev.y) * alpha;
-  vid_fill_rect(ox + (int)x, (int)y, 4, 3, C_PUCK);
+void game_render(double alpha) {
+  double px = lerp(s_puck[0].x, s_puck[1].x, alpha), py = lerp(s_puck[0].y, s_puck[1].y, alpha);
+  double sx = lerp(s_skater[0].x, s_skater[1].x, alpha), sy = lerp(s_skater[0].y, s_skater[1].y, alpha);
+
+  /* Camera follows the puck; the visible width is the framebuffer width. */
+  int view = g_fb.width;
+  int cam = (int)lround(px) - view / 2;
+  if (cam < 0) cam = 0;
+  if (cam > s_rink.w - view) cam = s_rink.w - view;
+
+  vid_clear(0);
+  pic_blit(&s_rink, cam, 0, view);
+
+  const Sprite *sk = bank_find(&s_players, k_skate_east[(s_tick / 2) % 6]);
+  const Sprite *puck = bank_find(&s_players, "puck");
+  bool west = s_skater[1].vx < 0;
+  int skx = (int)lround(sx) - cam, sky = (int)lround(sy);
+  int pkx = (int)lround(px) - cam, pky = (int)lround(py);
+
+  /* Painter's order by y. */
+  if (sky < pky) { sprite_draw_ex(sk, skx, sky, west); sprite_draw(puck, pkx, pky); }
+  else           { sprite_draw(puck, pkx, pky); sprite_draw_ex(sk, skx, sky, west); }
 }

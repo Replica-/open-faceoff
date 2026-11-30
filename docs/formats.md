@@ -65,14 +65,70 @@ Routines (segment `0dfe`):
 Extension tables in DGROUP: `DS:183c` = `CGA EGA MCG`, `DS:1842` = `PCG PEG PMC`. The current video
 mode is a BIOS mode number at `DS:5cb0`: `04` CGA, `0D` EGA, `13` MCGA. The port uses the MCGA set.
 
-| Ext | Card | Contents | Unpacked header |
-|---|---|---|---|
-| `.PCG` / `.PEG` / `.PMC` | CGA / EGA / MCGA | full-screen pictures (FACE, FIGHT, MAINRINK, PRESENT, SHOTCAM0/1, VICTORY) | `00`, mode byte, then a mode-specific block. MCGA: 24-bit LE length `000300`, then a 768-byte palette (6-bit DAC values) |
-| `.PCS` / `.PES` / `.PMS` | CGA / EGA / MCGA | sprite banks (FIGHT, MISC, PLAYERS, SCRIPT, SHOTCAM, TEXT) | `01`, mode byte, uint16 sprite count, uint32 size, then 4-char tags (`bblk`, `blsp`, `rink`, `neth`, `fac0`...) that match names in the EXE |
-| `.PMU` | all | COACH, FIGHT, HOCKEY, ROUND, VICTORY | packed Standard MIDI files (`MThd`) |
-| `.PAK` | all | `GPLAYERS`, `GTEAMS` | packed copies of the matching `.BIN` tables |
+| Ext | Card | Contents |
+|---|---|---|
+| `.PCG` / `.PEG` / `.PMC` | CGA / EGA / MCGA | pictures (FACE, FIGHT, MAINRINK, PRESENT, SHOTCAM0/1, VICTORY) |
+| `.PCS` / `.PES` / `.PMS` | CGA / EGA / MCGA | sprite banks (FIGHT, MISC, PLAYERS, SCRIPT, SHOTCAM, TEXT) |
+| `.PMU` | all | COACH, FIGHT, HOCKEY, ROUND, VICTORY: packed Standard MIDI files (`MThd`) |
+| `.PAK` | all | `GPLAYERS`, `GTEAMS`: packed copies of the matching `.BIN` tables |
 
-TODO: the picture pixel layout after the palette, and the sprite bank directory.
+The game loads an unpacked `<name>.CGA/.EGA/.MCG` if one exists, otherwise the packed
+`.PCG/.PEG/.PMC` (`0dfe:7442`). Both have the same layout once unpacked.
+
+### Pictures (`.PMC`, MCGA)
+
+Decoder: `tools/picture.py` (writes PNGs) and `pic_load()` in `src/assets.c`.
+
+```
+u8  0
+u8  mode            0x13 (CGA files: 0x04, EGA: 0x0D)
+u8  0               (not present in CGA files)
+u24 palette length  768 (EGA: 16)
+    palette         6-bit VGA DAC RGB triples
+u8  type            2 = column RLE (the loader also accepts 1, unseen so far)
+u24 length          bytes that follow, including width/height
+u16 width, height   320x200; MAINRINK is 848x200: the whole scrolling rink
+u16 column_offset[width]   relative to the start of this table
+    column data
+```
+
+Each column is PackBits, top to bottom, until `height` pixels are written: a control byte `n < 0x80`
+copies `n + 1` literal bytes, and `n >= 0x80` repeats the next byte `257 - n` times. A file may
+end with one pad byte. The MCGA blit is `0dfe:b3f3`, called through the per-mode table `DS:297c`.
+The scrolled version `0dfe:b34b` adds the scroll X from `DS:6022`.
+
+CGA/EGA use the same column scheme over byte columns (CGA: 80, EGA: 40 per 320 pixels). Not decoded further.
+
+### Sprite banks (`.PMS`, MCGA)
+
+Decoder: `tools/sprites.py` (writes contact sheets) and `bank_load()` / `sprite_draw()` in `src/assets.c`.
+
+```
+u8  1
+u8  mode            0x13
+u16 count
+u32 data size       file = 8 + count*8 + data size
+count x { char name[4]; u32 offset }   sorted by name; offset from the start of the data
+data:
+  sprite = u16 w, h, hot_x, hot_y, unk8, flags, length; then `length` bytes (rounded up to even)
+```
+
+- `flags & 0x8000`: transparent RLE. Each row is `skip, count, pixels[count], skip, count, ...`,
+  and a row ends on the skip byte that brings the column total to `w`. For example `puck` (5x2)
+  is `00 05 [5 pixels] 00` per row. Row skip during clipping is `0dfe:c79b`.
+- otherwise raw `w*h` bytes (e.g. the `dig0`..`dig9` score digits). Colour 0 is treated as
+  transparent. TODO: confirm in the draw routine.
+- The low flag byte (`0x42`, `0x49`, `0xb5`...) and `unk8` are not understood yet.
+- The sprite clipper is `0dfe:c6e0`, with per-mode tables at `DS:2e2c` (RLE row skip),
+  `DS:2e38` (raw row skip) and `DS:2e44`/`DS:2e50` (save/restore background).
+- Only east-facing directions exist (`ea`, `ne`, `no`, `se`, `so` suffixes), so the game must mirror
+  sprites for west-facing players. The port mirrors around the hotspot.
+
+Sprite names in PLAYERS: `wea0-5`/`wne`/`wno`/`wse`/`wso` (skating), `pea`/`pne`/... (probably skating
+with the puck), `glea`/`glne`/... (goalie), `rfr`/`rfd`/`rtr`/`rhd` (referee), `fal` (fall), `chr` (check),
+`puck`, `puk0-2`, `stk0-1` (stick), `dig0-9`, `sbrd` (scoreboard), `ice0-1`, `slp0-5`.
+
+Banks: FIGHT 34, MISC 1, PLAYERS 101, SCRIPT 19, SHOTCAM 23, TEXT 6 sprites.
 
 The game itself opens `GTEAMS.BIN` / `GPLAYERS.BIN` (and `OPLAYERS.BIN`, `GTSTAT.BIN`, `OTSTAT.BIN`,
 plus `.AKK` variants) directly. The `.PAK` copies are probably originals or backups for league resets. TODO.

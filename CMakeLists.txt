@@ -17,6 +17,8 @@ add_executable(faceoff
   src/main.c
   src/video.c
   src/game.c
+  src/lzhuf.c
+  src/assets.c
   src/music.c
   src/midi_file.c
   src/midi_adl.c
@@ -36,6 +38,13 @@ endif()
 if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
   set_target_properties(faceoff PROPERTIES WIN32_EXECUTABLE ON)
 endif()
+
+# Decoder test: `ctest --test-dir build/debug` (needs game/ and, for the full check, build/unpacked/
+# from `python tools/unpack.py --all`).
+enable_testing()
+add_executable(lzhuf_test tests/lzhuf_test.c src/lzhuf.c)
+target_include_directories(lzhuf_test PRIVATE src)
+add_test(NAME lzhuf COMMAND lzhuf_test ${CMAKE_SOURCE_DIR}/game ${CMAKE_SOURCE_DIR}/build/unpacked)
 
 # Copy SDL3.dll next to the exe so it runs from Explorer / VS Code without MSYS2 on PATH.
 if(WIN32)

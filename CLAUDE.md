@@ -12,4 +12,8 @@ are portability, widescreen, and high frame rates.
   `GAME_TICK_HZ` is a placeholder until the original tick rate is recovered from the EXE.
 - Music: `src/music.c` (sequencer + MT-32->GM translation), `midi_file.c` (SMF parser), `midi_adl.c` (libADLMIDI OPL3),
   `midi_win.c` (winmm). Notes are in `docs/music.md`. Check changes offline with `faceoff --render-wav SONG out.wav`.
-- `src/game.c` is a placeholder test rink. It will be replaced as real game logic is reimplemented.
+- Assets: `src/lzhuf.c` (packed files), `src/assets.c` (MCGA pictures and sprite banks). Python reference decoders live in
+  `tools/` (`unpack.py`, `picture.py`, `sprites.py`). Keep the two in sync; `ctest` compares the C LZHUF against Python.
+- Check visual changes headless: `faceoff --headless --frames N --screenshot out.bmp`, then `tools/bmp2png.py` to view.
+  Runs are deterministic, so the printed checksum is a regression signal.
+- `src/game.c` is a test scene (a skater chasing the puck on MAINRINK). It will be replaced as real game logic is reimplemented.

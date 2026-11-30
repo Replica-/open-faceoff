@@ -11,13 +11,15 @@ static SDL_Texture  *s_texture;
 static int           s_tex_width;
 static bool          s_widescreen;
 static uint32_t      s_rgb[VID_H * VID_MAX_W];
+static bool          s_headless;
+static int           s_out_w = 1920, s_out_h = 1080; /* headless "display" size */
 
 /* 320x200 was shown on a 4:3 monitor, so each pixel is 1.2x taller than wide. */
 #define PIXEL_ASPECT 1.2f
 
 static int widescreen_width(void) {
-  int w = 0, h = 0;
-  SDL_GetRenderOutputSize(s_renderer, &w, &h);
+  int w = s_out_w, h = s_out_h;
+  if (!s_headless) SDL_GetRenderOutputSize(s_renderer, &w, &h);
   if (h <= 0) return VID_BASE_W;
   /* Width (in original pixels) that fills the window at 200 lines. */
   int fbw = (int)((float)w / (float)h * VID_H * PIXEL_ASPECT + 0.5f);
@@ -56,6 +58,15 @@ bool vid_init(const char *title) {
   return ensure_texture(g_fb.width);
 }
 
+bool vid_init_headless(int out_w, int out_h) {
+  s_headless = true;
+  if (out_w > 0 && out_h > 0) { s_out_w = out_w; s_out_h = out_h; }
+  g_fb.width = VID_BASE_W;
+  return true;
+}
+
+bool vid_is_headless(void) { return s_headless; }
+
 void vid_shutdown(void) {
   if (s_texture) SDL_DestroyTexture(s_texture);
   if (s_renderer) SDL_DestroyRenderer(s_renderer);
@@ -67,6 +78,7 @@ void vid_set_widescreen(bool on) { s_widescreen = on; }
 bool vid_is_widescreen(void) { return s_widescreen; }
 
 void vid_toggle_fullscreen(void) {
+  if (s_headless) return;
   bool fs = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN) != 0;
   SDL_SetWindowFullscreen(s_window, !fs);
 }
@@ -75,6 +87,7 @@ void vid_present(void) {
   /* Framebuffer width follows the window shape when widescreen is on.
    * It is applied here, so the next frame draws at the new width. */
   int want = s_widescreen ? widescreen_width() : VID_BASE_W;
+  if (s_headless) { g_fb.width = want; return; }
 
   const int w = g_fb.width;
   for (int i = 0; i < w * VID_H; i++) s_rgb[i] = g_fb.palette[g_fb.pixels[i]];
@@ -106,6 +119,38 @@ void vid_fill_rect(int x, int y, int w, int h, uint8_t color) {
   int y1 = y + h > VID_H ? VID_H : y + h;
   for (int yy = y0; yy < y1; yy++)
     if (x1 > x0) memset(&g_fb.pixels[yy * g_fb.width + x0], color, (size_t)(x1 - x0));
+}
+
+uint32_t vid_checksum(void) {
+  /* FNV-1a over the visible frame (indices + palette), for headless regression checks. */
+  uint32_t h = 2166136261u;
+  for (int i = 0; i < g_fb.width * VID_H; i++) h = (h ^ g_fb.pixels[i]) * 16777619u;
+  for (int i = 0; i < 256; i++) h = (h ^ g_fb.palette[i]) * 16777619u;
+  return h;
+}
+
+bool vid_save_bmp(const char *path) {
+  /* 24-bit BMP of the framebuffer at its native size (square pixels). */
+  const int w = g_fb.width, h = VID_H, stride = (w * 3 + 3) & ~3;
+  const uint32_t data = (uint32_t)(stride * h), file = 54 + data;
+  uint8_t hdr[54] = { 'B', 'M' };
+  #define PUT32(o, v) do { hdr[o] = (uint8_t)(v); hdr[o+1] = (uint8_t)((v) >> 8); hdr[o+2] = (uint8_t)((v) >> 16); hdr[o+3] = (uint8_t)((v) >> 24); } while (0)
+  PUT32(2, file); PUT32(10, 54u); PUT32(14, 40u); PUT32(18, (uint32_t)w); PUT32(22, (uint32_t)h);
+  hdr[26] = 1; hdr[28] = 24; PUT32(34, data);
+  #undef PUT32
+  SDL_IOStream *io = SDL_IOFromFile(path, "wb");
+  if (!io) { SDL_Log("vid_save_bmp: %s", SDL_GetError()); return false; }
+  bool ok = SDL_WriteIO(io, hdr, sizeof hdr) == sizeof hdr;
+  uint8_t row[VID_MAX_W * 3 + 4] = { 0 };
+  for (int y = h - 1; y >= 0 && ok; y--) {
+    for (int x = 0; x < w; x++) {
+      uint32_t c = g_fb.palette[g_fb.pixels[y * w + x]];
+      row[x * 3] = (uint8_t)c; row[x * 3 + 1] = (uint8_t)(c >> 8); row[x * 3 + 2] = (uint8_t)(c >> 16);
+    }
+    ok = SDL_WriteIO(io, row, (size_t)stride) == (size_t)stride;
+  }
+  SDL_CloseIO(io);
+  return ok;
 }
 
 void vid_set_vga_color(int index, int r6, int g6, int b6) {

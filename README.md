@@ -7,9 +7,11 @@ The original game data is **not** in this repository. Put your own copy in `game
 
 ## Status
 
-Scaffold only. The SDL3 shell runs with a placeholder rink to exercise the frame pipeline:
+Early port. The game's own graphics load and draw: the 848-pixel scrolling rink, the sprite banks,
+and the LZHUF-packed data. Game logic is not ported yet. A test scene (a skater chasing a bouncing
+puck, with a camera that follows the puck) exercises the frame pipeline:
 
-- 8-bit indexed 320x200 framebuffer with a VGA palette, shown with the correct 4:3 pixel aspect.
+- 8-bit indexed 320x200 framebuffer with the game's VGA palette, shown with the correct 4:3 pixel aspect.
 - **Widescreen:** the framebuffer grows past 320 wide (up to 480) to fill the window. Original-space
   coordinates are offset by `VID_ORIGIN_X()`, so the 320-wide play area stays centred.
 - **Frame rate:** the simulation runs at a fixed tick (`GAME_TICK_HZ`). Rendering runs at display
@@ -32,6 +34,22 @@ From a UCRT64 shell:
 ./build.sh Release
 ```
 
+## Testing without a window
+
+`--headless` runs a fixed number of frames with no window or audio, on a deterministic clock, then
+prints a frame checksum and can save screenshots:
+
+```sh
+build/debug/faceoff.exe --headless --frames 120 --screenshot build/shots/frame.bmp   # 16:9 (426 wide)
+build/debug/faceoff.exe --headless --narrow --screenshot build/shots/43.bmp           # 4:3 (320 wide)
+build/debug/faceoff.exe --headless --size 3440x1440 --fps 144 --frames 288            # 21:9 at 144 fps
+python tools/bmp2png.py build/shots/frame.bmp     # aspect-corrected PNG for viewing
+```
+
+The same seconds of simulation give the same checksum at any `--fps`. Decoder test:
+`python tools/unpack.py --all && ctest --test-dir build/debug` (checks the C LZHUF decoder
+against the shipped `.BIN` files and the Python reference output).
+
 ## Layout
 
 | Path | What |
@@ -44,3 +62,5 @@ From a UCRT64 shell:
 ## Original files
 
 See [docs/formats.md](docs/formats.md). Run `python tools/inventory.py` for a per-file summary.
+`python tools/unpack.py --all` unpacks everything to `build/unpacked/`. Then `tools/picture.py` and
+`tools/sprites.py` write PNGs of the pictures and sprite banks to `build/png/`.
