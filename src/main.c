@@ -224,6 +224,8 @@ int main(int argc, char **argv) {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
       if (ev.type == SDL_EVENT_QUIT) running = false;
+      if ((ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) && !ev.key.repeat)
+        game_key_event((int)ev.key.scancode, ev.type == SDL_EVENT_KEY_DOWN);
       if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
         switch (ev.key.key) {
         case SDLK_F11: vid_toggle_fullscreen(); break;

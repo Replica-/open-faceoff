@@ -108,19 +108,33 @@ const Sprite *bank_find(const SpriteBank *bank, const char *name) {
   return NULL;
 }
 
-static void put(int x, int y, uint8_t c) {
-  if ((unsigned)x < (unsigned)g_fb.width && (unsigned)y < VID_H) g_fb.pixels[y * g_fb.width + x] = c;
-}
-
 void sprite_draw(const Sprite *s, int x, int y) { sprite_draw_ex(s, x, y, false); }
 
 void sprite_draw_ex(const Sprite *s, int x, int y, bool flip_x) {
   if (!s) return;
-  int y0 = y - s->hot_y;
-  /* Sprite column cx goes to x - hot_x + cx, or mirrored about the hotspot: x + hot_x - cx. */
-  int base = flip_x ? x + s->hot_x : x - s->hot_x;
+  /* Mirroring as the game's pre-mirrored copies (0dfe:a3e8, MCGA): the rows are reversed and
+   * the copy's hot_x becomes w - hot_x, so source column cx lands at x + hot_x - 1 - cx. */
+  int left = flip_x ? x - (s->w - s->hot_x) : x - s->hot_x;
+  sprite_blit(s, left, y - s->hot_y, flip_x, NULL, 0, 0, g_fb.width, VID_H);
+}
+
+void sprite_blit(const Sprite *s, int left, int top, bool flip_x, const uint8_t *remap,
+                 int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
+  if (!s) return;
+  if (clip_x0 < 0) clip_x0 = 0;
+  if (clip_y0 < 0) clip_y0 = 0;
+  if (clip_x1 > g_fb.width) clip_x1 = g_fb.width;
+  if (clip_y1 > VID_H) clip_y1 = VID_H;
+  if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
+  int base = flip_x ? left + s->w - 1 : left;
   int dx = flip_x ? -1 : 1;
   const uint8_t *p = s->data;
+#define PUT(cx, row, c)                                                          \
+  do {                                                                           \
+    int px_ = base + dx * (cx), py_ = top + (row);                               \
+    if (px_ >= clip_x0 && px_ < clip_x1 && py_ >= clip_y0 && py_ < clip_y1)      \
+      g_fb.pixels[py_ * g_fb.width + px_] = remap ? remap[(c)] : (c);            \
+  } while (0)
   if (s->flags & 0x8000) {
     for (int row = 0; row < s->h; row++) {
       int cx = 0;
@@ -128,12 +142,27 @@ void sprite_draw_ex(const Sprite *s, int x, int y, bool flip_x) {
         cx += *p++;
         if (cx >= s->w) break;
         int cnt = *p++;
-        for (int k = 0; k < cnt; k++, cx++) put(base + dx * cx, y0 + row, *p++);
+        for (int k = 0; k < cnt; k++, cx++, p++) PUT(cx, row, *p);
       }
     }
   } else {
     for (int row = 0; row < s->h; row++)
       for (int cx = 0; cx < s->w; cx++, p++)
-        if (*p) put(base + dx * cx, y0 + row, *p);
+        if (*p) PUT(cx, row, *p);
   }
+#undef PUT
+}
+
+void pic_blit_rect(const Picture *pic, int src_x, int src_y, int dst_x, int dst_y, int w, int h) {
+  if (src_x < 0) { dst_x -= src_x; w += src_x; src_x = 0; }
+  if (dst_x < 0) { src_x -= dst_x; w += dst_x; dst_x = 0; }
+  if (src_y < 0) { dst_y -= src_y; h += src_y; src_y = 0; }
+  if (dst_y < 0) { src_y -= dst_y; h += dst_y; dst_y = 0; }
+  if (src_x + w > pic->w) w = pic->w - src_x;
+  if (dst_x + w > g_fb.width) w = g_fb.width - dst_x;
+  if (src_y + h > pic->h) h = pic->h - src_y;
+  if (dst_y + h > VID_H) h = VID_H - dst_y;
+  if (w <= 0 || h <= 0) return;
+  for (int y = 0; y < h; y++)
+    memcpy(&g_fb.pixels[(dst_y + y) * g_fb.width + dst_x], &pic->pixels[(src_y + y) * pic->w + src_x], (size_t)w);
 }

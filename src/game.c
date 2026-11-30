@@ -7,18 +7,19 @@
 #include "font.h"
 #include "intro.h"
 #include "music.h"
-#include "rinktest.h"
+#include <string.h>
+
+#include "lzhuf.h"
+#include "match.h"
 #include "teamsel.h"
 #include "ui.h"
 #include "video.h"
 
-typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_TEAMSEL, G_EXIT } GState;
-static bool s_teams_loaded;
+typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_TEAMSEL, G_MATCH, G_EXIT } GState;
+static bool s_teams_loaded, s_match_loaded;
 
 static char   s_dir[1024];
 static GState s_state, s_after_prompt;
-static int    s_demo_ticks;
-static bool   s_demo_loaded;
 
 /* Main menu (0dfe:08e8 / 0dfe:096a). */
 #define MAIN_MENU_DS   0x0ff0
@@ -33,7 +34,6 @@ static unsigned s_menu_ticks, s_menu_deadline; /* BIOS ticks (DS:5ca8) */
 static bool     s_after_demo;   /* DS:5cc1 */
 static const char *s_notice;    /* "not ported yet" box over the menu */
 
-#define DEMO_SECONDS 30   /* stand-in demo length until the real match exists */
 
 static unsigned bios_ticks(unsigned game_ticks) { return (unsigned)(((uint64_t)game_ticks * 65536u) / (27000u * 8u)); }
 
@@ -62,6 +62,42 @@ static void menu_reset_timeout(void) {
   s_menu_deadline = bios_ticks(s_menu_ticks) + (s_after_demo ? 0x90 : 0x1554);
 }
 
+/* State 1 setup (0000:0000): fresh DS from the EXE, then the files the game reads at
+ * startup (GPARMS.BIN at DS:08ee, GTEAMS.BIN at DS:ae0a), then the match's own setup. */
+static bool load_into_ds(const char *name, unsigned off, size_t n) {
+  char path[1100];
+  SDL_snprintf(path, sizeof path, "%s%s", s_dir, name);
+  size_t got = 0;
+  uint8_t *d = file_read_all(path, &got);
+  if (!d) return false;
+  memcpy(&g_ds[off], d, got < n ? got : n);
+  SDL_free(d);
+  return true;
+}
+
+static bool start_match(bool demo) {
+  ds_init();
+  load_into_ds("GPARMS.BIN", 0x08ee, 42);
+  if (!load_into_ds("GTEAMS.BIN", 0xae0a, 20 * 0x41)) return false;
+  /* The loader builds its frame tables from DS strings and sets DS flags, so it runs
+   * after ds_init, once per match. */
+  if (s_match_loaded) match_render_free();
+  s_match_loaded = match_render_load(s_dir);
+  if (!s_match_loaded) return false;
+  ds_w8(DS_DEMO, demo ? 1 : 0);
+  if (!demo) {                          /* 0dfe:0a1e results */
+    ds_w8(0x08f8, (unsigned)teamsel_team(0));
+    ds_w8(0x08f9, (unsigned)teamsel_team(1));
+    ds_w8(0x08f4, 0);
+    ds_w8(0x08f5, 0);
+  }
+  match_sim_set_data_dir(s_dir);
+  match_sim_setup();
+  match_begin();
+  music_stop();
+  return true;
+}
+
 static void enter(GState st) {
   if (s_state == G_TITLE && st != G_TITLE) intro_stop();
   GState from = s_state;
@@ -71,10 +107,10 @@ static void enter(GState st) {
     if (!intro_start(s_dir)) { s_state = G_MENU; break; }
     play_song("HOCKEY.MUS", true); /* 0dfe:0040: 85e4("HOCKEY.MUS") + cc22(song, loop=1) */
     break;
-  case G_DEMO:
-    s_demo_ticks = 0;
-    if (!s_demo_loaded) s_demo_loaded = rinktest_init(s_dir);
-    if (!s_demo_loaded) enter(G_MENU);
+  case G_DEMO:   /* the attract demo is a match with DS:5cc1 = 1 */
+  case G_MATCH:
+
+    if (!start_match(st == G_DEMO)) { SDL_Log("match: can't start"); s_state = G_MENU; s_notice = "Can't start the match"; }
     break;
   case G_MENU:
     if (!load_menu_assets()) { SDL_Log("menu: can't load MAINRINK/MISC"); s_state = G_EXIT; break; }
@@ -108,16 +144,16 @@ bool game_init(const char *data_dir) {
 
 void game_shutdown(void) {
   if (s_state == G_TITLE) intro_stop();
-  if (s_demo_loaded) rinktest_shutdown();
+  if (s_match_loaded) match_render_free();
   if (s_menu_assets) { pic_free(&s_rink); bank_free(&s_misc); }
-  s_demo_loaded = s_menu_assets = false;
+  s_match_loaded = s_menu_assets = false;
   exe_free();
 }
 
 bool game_wants_exit(void) { return s_state == G_EXIT; }
 
 const char *game_state_name(void) {
-  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "teamsel", "exit" };
+  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "teamsel", "match", "exit" };
   return n[s_state];
 }
 
@@ -130,6 +166,10 @@ static void menu_result(int r) {
   case 0x82: case UI_CTRL_ENTER: s_notice = "Adjust Joystick\n\nnot ported yet"; break; /* 0dfe:7a20 */
   default: break;
   }
+}
+
+void game_key_event(int sdl_scancode, bool down) {
+  if (s_state == G_MATCH) match_sdl_key(sdl_scancode, down);
 }
 
 void game_key(int key) {
@@ -152,16 +192,16 @@ void game_key(int key) {
     switch (teamsel_key(key)) {
     case TEAMSEL_RUNNING: break;
     case TEAMSEL_CANCEL: case TEAMSEL_TIMEOUT: enter(G_MENU); break;
-    case TEAMSEL_DONE: {
-      /* State 1, the match (0000:0000), is not ported yet. */
-      static char msg[96];
-      SDL_snprintf(msg, sizeof msg, "%s vs. %s\n\nThe match is not\nported yet", team_name(teamsel_team(0)), team_name(teamsel_team(1)));
-      SDL_Log("teamsel: %s", msg);
-      enter(G_MENU);
-      s_notice = msg;
+    case TEAMSEL_DONE:
+      SDL_Log("teamsel: %s vs. %s", team_name(teamsel_team(0)), team_name(teamsel_team(1)));
+      enter(G_MATCH);
       break;
     }
-    }
+    break;
+  case G_MATCH:
+    /* The frame loop's keys (0000:528e: F1/F2, Ctrl+P, Ctrl+Q, Space coach menu) are not
+     * ported yet; Esc ends the match for now. Play keys go through game_key_event. */
+    if (ascii == 27) enter(G_MENU);
     break;
   default: break;
   }
@@ -178,8 +218,10 @@ void game_tick(void) {
     }
     break;
   case G_DEMO:
-    rinktest_tick();
-    if (++s_demo_ticks > (int)(DEMO_SECONDS * GAME_TICK_HZ)) enter(G_MENU);
+  case G_MATCH:
+    match_tick();
+    if (ds_u8(0x9354)) match_sim_period_break(); /* frame loop 0000:00c6: period over */
+    if (match_over()) enter(s_state == G_DEMO ? G_TITLE : G_MENU);
     break;
   case G_MENU:
     s_menu_ticks++;
@@ -208,7 +250,7 @@ static void draw_menu_backdrop(void) {
 void game_render(double alpha) {
   switch (s_state) {
   case G_TITLE: intro_render(alpha); break;
-  case G_DEMO: rinktest_render(alpha); break;
+  case G_DEMO: case G_MATCH: match_draw(); break;
   case G_MENU:
     draw_menu_backdrop();
     menu_draw(&s_menu, exe_ds_str(STR_SELECT));

@@ -17,12 +17,16 @@ add_executable(faceoff
   src/main.c
   src/video.c
   src/game.c
-  src/rinktest.c
   src/intro.c
   src/exe.c
   src/font.c
   src/ui.c
   src/teamsel.c
+  src/dsmem.c
+  src/match.c
+  src/match_sim.c
+  src/match_players.c
+  src/match_render.c
   src/lzhuf.c
   src/assets.c
   src/music.c

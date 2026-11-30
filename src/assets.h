@@ -36,5 +36,13 @@ const Sprite *bank_find(const SpriteBank *bank, const char *name);
 
 /* Draw with the hotspot at framebuffer (x, y). Clipped to the framebuffer. */
 void sprite_draw(const Sprite *s, int x, int y);
-/* flip_x mirrors around the hotspot (the banks only hold east-facing frames). */
+/* flip_x mirrors like the game's pre-mirrored copies (0dfe:a3e8): hot_x becomes w - hot_x,
+ * i.e. source column c lands at x + hot_x - 1 - c (the banks only hold east-facing frames). */
 void sprite_draw_ex(const Sprite *s, int x, int y, bool flip_x);
+/* Draw with the top-left corner at framebuffer (left, top), clipped to [clip_x0, clip_x1) x
+ * [clip_y0, clip_y1) and the framebuffer. flip_x: source column c goes to left + w - 1 - c.
+ * remap (256 bytes, may be NULL) translates every drawn colour (the game's DS:6030 LUT). */
+void sprite_blit(const Sprite *s, int left, int top, bool flip_x, const uint8_t *remap,
+                 int clip_x0, int clip_y0, int clip_x1, int clip_y1);
+/* Copy the picture rectangle at (src_x, src_y), w x h, to framebuffer (dst_x, dst_y), clipped. */
+void pic_blit_rect(const Picture *pic, int src_x, int src_y, int dst_x, int dst_y, int w, int h);
