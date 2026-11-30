@@ -5,9 +5,11 @@
 #include <string.h>
 
 #include "game.h"
+#include "joystick.h"
 #include "midi_out.h"
 #include "match.h"
 #include "music.h"
+#include "sfx.h"
 #include "team_colors.h"
 #include "ui.h"
 #include "video.h"
@@ -81,6 +83,7 @@ static void usage(void) {
           "  --music opl       built-in OPL3 synth with a General MIDI bank\n"
           "  --music midi      a MIDI output device (Windows)\n"
           "  --music none      no music\n"
+          "  --sfx none        no sound effects (PC speaker)\n"
           "  --midi-device N   which MIDI device (see --list-midi); default is the system default\n"
           "  --mt32            the MIDI device is an MT-32 or Munt: send the game's MT-32 SysEx as-is\n"
           "  --opl-bank N      libADLMIDI instrument bank (default 0)\n"
@@ -158,6 +161,7 @@ static int run_headless(const RunConfig *rc) {
   double accum = 0.0;
   int ticks = 0;
   for (int f = 0; f < rc->frames && !game_wants_exit(); f++) {
+    joystick_headless_frame(f); /* FACEOFF_JOY pad script */
     for (int h = 0; h < rc->nhold; h++) {
       if (rc->hold_from[h] == f) game_key_event(rc->hold_scancode[h], true);
       if (rc->hold_to[h] == f) game_key_event(rc->hold_scancode[h], false);
@@ -208,6 +212,7 @@ int main(int argc, char **argv) {
       else if (!strcmp(next, "none")) mcfg.backend = MUSIC_NONE;
       else { usage(); return 2; }
     }
+    else if (!strcmp(a, "--sfx") && next && !strcmp(next, "none")) { i++; g_opt_sfx = false; }
     else if (!strcmp(a, "--midi-device") && next) { mcfg.midi_device = atoi(argv[++i]); mcfg.backend = MUSIC_DEVICE; }
     else if (!strcmp(a, "--mt32")) { mcfg.mt32 = true; mcfg.backend = MUSIC_DEVICE; }
     else if (!strcmp(a, "--opl-bank") && next) mcfg.adl_bank = atoi(argv[++i]);
@@ -238,6 +243,7 @@ int main(int argc, char **argv) {
   if (rc.headless) {
     vid_init_headless(rc.out_w, rc.out_h);
     vid_set_widescreen(!rc.narrow);
+    joystick_init(); /* no SDL devices headless; FACEOFF_JOY can inject pads */
     if (!game_init(s_data_dir)) return 1;
     int rcode = run_headless(&rc);
     game_shutdown();
@@ -248,6 +254,9 @@ int main(int argc, char **argv) {
   if (!vid_init("Face Off!")) return 1;
   vid_set_widescreen(!rc.narrow);
   if (!music_init(&mcfg)) SDL_Log("music: disabled");
+  /* Gamepads: connected ones arrive as ADDED events from the first SDL_PollEvent. */
+  if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SDL_Log("joystick: no gamepad support: %s", SDL_GetError());
+  joystick_init();
   if (!game_init(s_data_dir)) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Face Off!", "Can't load the original game (FACEOFF.EXE or its graphics).", NULL);
     music_shutdown();
@@ -264,6 +273,7 @@ int main(int argc, char **argv) {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
       if (ev.type == SDL_EVENT_QUIT) running = false;
+      joystick_event(&ev); /* gamepads / joysticks added or removed */
       if ((ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) && !ev.key.repeat)
         game_key_event((int)ev.key.scancode, ev.type == SDL_EVENT_KEY_DOWN);
       if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
@@ -307,6 +317,7 @@ int main(int argc, char **argv) {
 
   music_shutdown();
   game_shutdown();
+  joystick_shutdown();
   vid_shutdown();
   return 0;
 }

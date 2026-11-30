@@ -19,8 +19,9 @@ ROOT = os.path.dirname(HERE)
 EXE = os.path.join(ROOT, "build", "debug", "faceoff.exe")
 BASELINE = os.path.join(ROOT, "tests", "baseline.txt")
 
-# keys to reach a match: skip intro, Exhibition, team 1 = Vancouver, team 2 = Edmonton
-TO_MATCH = ["--press", "5:space", "--press", "10:enter", "--press", "15:enter", "--press", "20:down", "--press", "25:enter"]
+# keys to reach a match: skip intro, Exhibition, Vancouver vs Edmonton, then the pre-game menus
+TO_MATCH = ["--press", "5:space", "--press", "10:enter", "--press", "15:enter", "--press", "20:down", "--press", "25:enter",
+            "--press", "40:enter", "--press", "55:enter"]  # Game Options: Looks OK; coach menu: Play Hockey
 
 SCENARIOS = {
     "intro-present":   ["--frames", "100"],
@@ -34,6 +35,8 @@ SCENARIOS = {
     "quit-prompt":     ["--frames", "90", "--press", "10:space", "--press", "40:esc"],
     "teamsel":         ["--frames", "70", "--press", "10:space", "--press", "20:enter", "--press", "30:down", "--press", "40:enter"],
     "attract-demo":    ["--frames", "2300"],
+    "league-menu":     ["--frames", "120", "--press", "5:space", "--press", "10:down", "--press", "15:enter"],
+    "game-options":    ["--frames", "35", "--press", "5:space", "--press", "10:enter", "--press", "15:enter", "--press", "20:down", "--press", "25:enter"],
     "match-faceoff":   ["--frames", "200"] + TO_MATCH,
     "match-600":       ["--frames", "600"] + TO_MATCH,
     "match-1800":      ["--frames", "1800"] + TO_MATCH,

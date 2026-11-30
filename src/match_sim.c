@@ -11,6 +11,7 @@
  * Fights (8bae, a968, a9e5, 627c) are in match_fight.c, the shot cam (bc8f, c0de,
  * be85, c2f5) in match_shotcam.c. */
 #include "match.h"
+#include "league.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -39,11 +40,12 @@ static int16_t abs16(int16_t v) { return (int16_t)(v < 0 ? -v : v); } /* cdq/xor
 static uint32_t bios_now(void) { return (uint32_t)(((uint64_t)ds_u32(DS_TICKS) * 65536u) / (27000u * 8u)); }
 
 /* --- stubs (other subsystems) -------------------------------------------- */
-static void sound_fx(unsigned id) { (void)id; } /* 0dfe:bb80(bx = DS sound table) TODO: sound effects */
+#include "sfx.h"
+static void sound_fx(unsigned id) { sfx_play_ds((uint16_t)id); } /* 0dfe:bb80(bx = DS sound table): sfx.c */
 static void f_0000_c40c(void) { sound_fx(0x0c90); WB(0x5a17, 1); } /* whistle sound */
 static void f_0000_c427(void) { sound_fx(0x0cec); }               /* stick on puck */
 static void f_0000_c453(void) { sound_fx(0x0d4a); }               /* goal horn */
-static void f_0000_c41c(void) { sound_fx(0x0cbe); }               /* slap shot (guess: bb80 with its own table) */
+static void f_0000_c41c(void) { sound_fx(0x0d33); }               /* slap shot */
 
 /* Fights (a968, a9e5: match_fight.c) and the shot cam (c0de, be85, c2f5: match_shotcam.c)
  * are in match.h. Glue to the static helpers of this file they use: */
@@ -326,14 +328,14 @@ static unsigned f_0000_ce6a(int8_t team) {
     if (!dx) {
       WW(0x9640, cx < 1);
       r = ROSTER_SLOTS + RW(0x9640) * ROSTER_SIZE;
-      /* d0fc(r): TODO write back a dirty (league) roster */
+      f_0000_d0fc(r);                    /* write back a dirty (league) roster (league.c) */
       WB(0xaa8e + RW(0x9640), RB(0x934f));
       f_0000_d0bc(r, team);
     }
   }
   if (r) {
     if ((uint8_t)team < 0x14) f_0dfe_126a(r);
-    /* TODO league: d214 (team >= 20), cf82 (ae35 flags), d344 (ae16/ae17) */
+    league_roster_update(team, r);       /* d214 / cf82 / d344 (league.c) */
   }
   return r;
 }

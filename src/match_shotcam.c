@@ -41,8 +41,9 @@ static int16_t s16(int v) { return (int16_t)v; }
 static int16_t abs16(int16_t v) { return (int16_t)(v < 0 ? -v : v); }
 
 /* --- stubs ------------------------------------------------------------------ */
-static void f_0000_c427(void) {} /* TODO sound effect 0dfe:bb80(DS:0cec): stick on puck */
-static void f_0000_c453(void) {} /* TODO sound effect 0dfe:bb80(DS:0d4a): goal horn */
+#include "sfx.h"
+static void f_0000_c427(void) { sfx_play(SFX_PUCK); } /* 0dfe:bb80(DS:0cec): stick on puck */
+static void f_0000_c453(void) { sfx_play(SFX_HORN); } /* 0dfe:bb80(DS:0d4a): goal horn */
 
 /* --- math helpers (copies of 0dfe:af2e / af4b / af92 / afa9) ------------------- */
 static int16_t f_0dfe_af2e(uint8_t a) {

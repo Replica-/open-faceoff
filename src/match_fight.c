@@ -54,7 +54,8 @@
 #define INTRO_TICKS 120 /* how long the intro boxes stay up (the original: FIGHT load time) */
 
 /* --- stubs ------------------------------------------------------------------ */
-static void f_0000_c448(void) {} /* TODO sound effect 0dfe:bb80(DS:0cf7): fighter goes down */
+#include "sfx.h"
+static void f_0000_c448(void) { sfx_play(SFX_FALL); } /* 0dfe:bb80(DS:0cf7): fighter goes down */
 
 /* --- music (0000:cc22(song, flag), songs loaded by 66ae) ------------------------ */
 /* flag != 0: stop the current song first; the port also loops it (as game.c does). The

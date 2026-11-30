@@ -6,16 +6,20 @@
 #include "exe.h"
 #include "font.h"
 #include "intro.h"
+#include "joystick.h"
 #include "music.h"
 #include <string.h>
 
+#include "league.h"
 #include "lzhuf.h"
 #include "match.h"
 #include "teamsel.h"
 #include "ui.h"
 #include "video.h"
 
-typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_TEAMSEL, G_MATCH, G_EXIT } GState;
+typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_TEAMSEL, G_MATCH, G_LEAGUE, G_EXIT } GState;
+static bool s_league_match;       /* the match was started from League Play (DS:add8 = 1) */
+static bool s_league_after_match; /* entering G_LEAGUE after a league match (DS:a8d6 = 1) */
 static bool s_teams_loaded, s_match_loaded;
 
 static char   s_dir[1024];
@@ -75,23 +79,38 @@ static bool load_into_ds(const char *name, unsigned off, size_t n) {
   return true;
 }
 
+/* Pre-game coach menu (state_match 005d, match_frame_pregame): it runs on a set-up match
+ * with the sim held; "Play Hockey" sets the match up again with the settings it changed
+ * (GPARMS DS:08ee.., GTEAMS DS:ae0a..: lines, plays), since the original only then runs the
+ * rest of the setup (6e52, 0a5c, 5b74, 7276). */
+static bool    s_pregame, s_keep;
+static uint8_t s_keep_parms[42], s_keep_teams[20 * 0x41];
+static uint8_t s_pre_parms[42];   /* DS:08ee.. before match_sim_setup (its 6e52 sets 08f4..) */
+
 static bool start_match(bool demo) {
+  if (s_league_match) league_ds_save();  /* the league's DS (GTSTAT, GTEAMS, rosters) survives ds_init */
   ds_init();
-  load_into_ds("GPARMS.BIN", 0x08ee, 42);
+  load_into_ds("GPARMS.BIN", 0x08ee, ds_u16(0x0916)); /* 0000:ca64: DS:0916 (40) bytes; 0916 is the size */
   if (!load_into_ds("GTEAMS.BIN", 0xae0a, 20 * 0x41)) return false;
+  if (s_league_match) league_ds_restore(); /* teams DS:08f4..08f9 and DS:add8 = 1 from 0dfe:523a */
+  if (s_keep) {
+    memcpy(&g_ds[0x08ee], s_keep_parms, sizeof s_keep_parms);
+    memcpy(&g_ds[0xae0a], s_keep_teams, sizeof s_keep_teams);
+  }
   /* The loader builds its frame tables from DS strings and sets DS flags, so it runs
    * after ds_init, once per match. */
   if (s_match_loaded) match_render_free();
   s_match_loaded = match_render_load(s_dir);
   if (!s_match_loaded) return false;
   ds_w8(DS_DEMO, demo ? 1 : 0);
-  if (!demo) {                          /* 0dfe:0a1e results */
+  if (!demo && !s_league_match) {       /* 0dfe:0a1e results */
     ds_w8(0x08f8, (unsigned)teamsel_team(0));
     ds_w8(0x08f9, (unsigned)teamsel_team(1));
     ds_w8(0x08f4, 0);
     ds_w8(0x08f5, 0);
   }
   match_sim_set_data_dir(s_dir);
+  memcpy(s_pre_parms, &g_ds[0x08ee], sizeof s_pre_parms);
   match_sim_setup();
   match_begin();
   music_stop();
@@ -109,8 +128,19 @@ static void enter(GState st) {
     break;
   case G_DEMO:   /* the attract demo is a match with DS:5cc1 = 1 */
   case G_MATCH:
-
+    if (st == G_DEMO) s_league_match = false;
+    s_pregame = false;
     if (!start_match(st == G_DEMO)) { SDL_Log("match: can't start"); s_state = G_MENU; s_notice = "Can't start the match"; }
+    else if (st == G_MATCH && ds_u8(0xbd36) == 0) {
+      /* the menu runs before 6e52 there: its settings as they were, but 6cbc's colours and
+       * rosters (DS:08fa..08ff) */
+      uint8_t keep[6];
+      memcpy(keep, &g_ds[0x08fa], sizeof keep);
+      memcpy(&g_ds[0x08ee], s_pre_parms, sizeof s_pre_parms);
+      memcpy(&g_ds[0x08fa], keep, sizeof keep);
+      s_pregame = true;
+      match_frame_pregame();
+    }
     break;
   case G_MENU:
     if (!load_menu_assets()) { SDL_Log("menu: can't load MAINRINK/MISC"); s_state = G_EXIT; break; }
@@ -121,11 +151,16 @@ static void enter(GState st) {
     menu_reset_timeout();
     break;
   case G_TEAMSEL:
-    if (!s_teams_loaded) s_teams_loaded = teams_load(s_dir);
+    s_teams_loaded = teams_load(s_dir);  /* reload: league games change GTEAMS.BIN */
     if (!s_teams_loaded) { s_state = G_MENU; s_notice = "Can't read GTEAMS.BIN"; break; }
     teamsel_start();
     s_menu_ticks = 0;
     menu_reset_timeout();
+    break;
+  case G_LEAGUE:  /* 0dfe:498e (via 096a: DS:a8d6 after a league match) */
+    if (!load_menu_assets()) { SDL_Log("menu: can't load MAINRINK/MISC"); s_state = G_EXIT; break; }
+    league_enter(s_dir, s_league_after_match);
+    s_league_after_match = false;
     break;
   default:
     break;
@@ -153,7 +188,7 @@ void game_shutdown(void) {
 bool game_wants_exit(void) { return s_state == G_EXIT; }
 
 const char *game_state_name(void) {
-  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "teamsel", "match", "exit" };
+  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "teamsel", "match", "league", "exit" };
   return n[s_state];
 }
 
@@ -162,10 +197,15 @@ static void menu_result(int r) {
   case UI_TIMEOUT: enter(G_TITLE); break;                          /* 0dfe:09ee */
   case UI_ESC: s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); break; /* 0dfe:09f8 */
   case 0x80: enter(G_TEAMSEL); break;                              /* 0dfe:0a1e */
-  case 0x81: s_notice = "League Play\n\nnot ported yet"; break;       /* 0dfe:498e */
-  case 0x82: case UI_CTRL_ENTER: s_notice = "Adjust Joystick\n\nnot ported yet"; break; /* 0dfe:7a20 */
+  case 0x81: enter(G_LEAGUE); break;                               /* 0dfe:0a0a -> 498e */
+  case 0x82: case UI_CTRL_ENTER: joystick_adjust_start(); break;  /* 0dfe:7a20 (joystick.c) */
   default: break;
   }
+}
+
+static void league_result(LeagueResult r) {
+  if (r == LEAGUE_TO_MENU) enter(G_MENU);
+  else if (r == LEAGUE_TO_MATCH) { s_league_match = true; enter(G_MATCH); } /* 523a: state 1 */
 }
 
 static bool s_swallow_key; /* the BIOS word of a Ctrl+letter was already sent */
@@ -203,6 +243,7 @@ void game_key(int key) {
   case G_MENU:
     s_after_demo = false;        /* 0dfe:9024: a key clears DS:5cc1 */
     menu_reset_timeout();
+    if (joystick_adjust_active()) { joystick_adjust_key(key); break; } /* Adjust Joystick 7a20 */
     if (s_notice) { s_notice = NULL; break; }
     menu_result(menu_key(&s_menu, key));
     break;
@@ -213,15 +254,32 @@ void game_key(int key) {
     case TEAMSEL_CANCEL: case TEAMSEL_TIMEOUT: enter(G_MENU); break;
     case TEAMSEL_DONE:
       SDL_Log("teamsel: %s vs. %s", team_name(teamsel_team(0)), team_name(teamsel_team(1)));
+      s_league_match = false;
       enter(G_MATCH);
       break;
     }
     break;
+  case G_LEAGUE: league_result(league_key(key)); break;
   default: break;
   }
 }
 
+/* Joysticks in the menus: input_get's poll 8f7a reads them (913a) as well as the keys,
+ * so a pad's code goes in as the BIOS key with the same code. The title skips on a held
+ * button (0126); the match's frame loop reads the controllers itself (528e, demo) and
+ * gets pad keys only while a prompt / menu is open. Port: the poll also runs (result
+ * dropped) where the original doesn't call 913a, so a button still held from the title
+ * or the match doesn't select in the next menu. */
+static void game_joystick(void) {
+  if (s_state == G_EXIT) return;
+  bool menu = s_state != G_TITLE && s_state != G_DEMO && (s_state != G_MATCH || match_frame_busy());
+  int key = ui_joy_key(joystick_adjust_active() ? 0x10 : 0); /* 7bd6: input_get(0x10) */
+  if (s_state == G_TITLE && joystick_any_button()) game_key(KEY_ENTER);
+  else if (menu && key) game_key(key);
+}
+
 void game_tick(void) {
+  game_joystick();
   switch (s_state) {
   case G_TITLE:
     switch (intro_tick()) {
@@ -243,13 +301,31 @@ void game_tick(void) {
       if (song) play_song(song, loop);
       else music_stop();
     }
-    if (r == MF_TO_MENU) enter(G_MENU);
+    if (r == MF_PREGAME_PLAY) {           /* "Play Hockey": set up again with the new settings */
+      memcpy(s_keep_parms, &g_ds[0x08ee], sizeof s_keep_parms);
+      memcpy(s_keep_teams, &g_ds[0xae0a], sizeof s_keep_teams);
+      s_keep = true;
+      bool ok = start_match(false);
+      s_keep = false;
+      s_pregame = false;
+      if (!ok) { SDL_Log("match: can't start"); enter(G_MENU); s_notice = "Can't start the match"; }
+      else ds_w8(0xad96, 0);              /* the pre-game menu showed Game Options already */
+    }
+    else if (r == MF_TO_MENU && s_league_match && league_match_was_league()) {
+      league_match_end();                 /* state_match 0267..02ce, then DS:a8d6 -> 498e */
+      s_league_match = false;
+      s_league_after_match = true;
+      enter(G_LEAGUE);
+    }
+    else if (r == MF_TO_MENU) { s_league_match = false; enter(G_MENU); }
     else if (r == MF_TO_TITLE) enter(G_TITLE);
-    else if (r == MF_TO_QUIT_PROMPT) { s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); } /* state 2 */
+    else if (r == MF_TO_QUIT_PROMPT) { s_league_match = false; s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); } /* state 2 */
     break;
   }
+  case G_LEAGUE: league_result(league_tick()); break;
   case G_MENU:
     s_menu_ticks++;
+    if (joystick_adjust_active()) { joystick_adjust_tick(); menu_reset_timeout(); break; } /* 7a20's own input_get */
     if (bios_ticks(s_menu_ticks) >= s_menu_deadline) menu_result(UI_TIMEOUT);
     break;
   case G_TEAMSEL:
@@ -275,11 +351,16 @@ static void draw_menu_backdrop(void) {
 void game_render(double alpha) {
   switch (s_state) {
   case G_TITLE: intro_render(alpha); break;
-  case G_DEMO: case G_MATCH: match_draw(); match_frame_draw(); break;
+  case G_DEMO: case G_MATCH:
+    if (s_pregame) draw_menu_backdrop();  /* no rink yet: the menus open over the menu screen */
+    else match_draw();
+    match_frame_draw();
+    break;
   case G_MENU:
     draw_menu_backdrop();
     menu_draw(&s_menu, exe_ds_str(STR_SELECT));
     if (s_notice) message_box(s_notice);
+    joystick_adjust_draw();      /* Adjust Joystick's prompt over the menu (7bd6) */
     break;
   case G_QUIT_PROMPT:
     draw_menu_backdrop();
@@ -289,6 +370,10 @@ void game_render(double alpha) {
   case G_TEAMSEL:
     draw_menu_backdrop();
     teamsel_draw();
+    break;
+  case G_LEAGUE:
+    draw_menu_backdrop();
+    league_draw();
     break;
   case G_EXIT: break;
   }

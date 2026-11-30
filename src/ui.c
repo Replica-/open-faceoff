@@ -4,6 +4,7 @@
 
 #include "exe.h"
 #include "font.h"
+#include "joystick.h"
 #include "video.h"
 
 int ui_key_code(int key, int flags) {
@@ -28,6 +29,19 @@ int ui_key_code(int key, int flags) {
   case 0x53: return UI_DEL;
   case 0x57: return UI_SELECT; /* F11 */
   default: return UI_NONE;
+  }
+}
+
+int ui_joy_key(int flags) {
+  switch (joystick_menu_code(flags)) {
+  case UI_ESC: return KEY_ESC;
+  case UI_SELECT: return KEY_ENTER;
+  case UI_SPACE: return ' ';
+  case UI_LEFT: return KEY_LEFT;
+  case UI_RIGHT: return KEY_RIGHT;
+  case UI_UP: return KEY_UP;
+  case UI_DOWN: return KEY_DOWN;
+  default: return 0;
   }
 }
 

@@ -136,7 +136,14 @@ void match_hud_rink_text(int ox, int oy, int y0, int y1);
  * non-blocking: the caller keeps calling match_tick() (the original's ISR keeps running;
  * the sim itself is held by DS:0042 = 0 or phase 6, as in the original) and draws
  * match_frame_draw() over match_draw(). */
-typedef enum { MF_RUNNING, MF_TO_MENU, MF_TO_QUIT_PROMPT, MF_TO_TITLE } MatchFrameResult;
+typedef enum { MF_RUNNING, MF_TO_MENU, MF_TO_QUIT_PROMPT, MF_TO_TITLE, MF_PREGAME_PLAY } MatchFrameResult;
+/* state_match 0000:005d..007d: the pre-game coach menu 0dfe:17d2 (not in the demo, nor when
+ * DS:bd36 is set). Call after match_sim_setup(); it holds the sim (DS:0042 = 0) and shows the
+ * menu with DS:5998 = 0. match_frame_tick() then returns MF_TO_MENU (result <= 2: back to
+ * the main menu, state 3) or MF_PREGAME_PLAY ("Play Hockey"): the caller sets the match up
+ * again keeping DS:08ee..0917 (GPARMS) and DS:ae0a.. (GTEAMS: lines, plays), as the
+ * original only then runs 6e52/0a5c/5b74/7276 with the new settings. */
+void match_frame_pregame(void);
 void match_frame_key(int bios_key);      /* one key from the BIOS buffer (getkey) */
 MatchFrameResult match_frame_tick(void); /* per 60 Hz tick, after match_tick() */
 bool match_frame_busy(void);             /* a prompt or menu is open */

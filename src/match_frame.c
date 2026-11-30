@@ -17,13 +17,18 @@
  * way the original holds it: DS:0042 = 0 for the pause/abort prompts (and at the period
  * break, where the sim stopped itself), phase 6 for the Space coach menu.
  *
+ * Also here: Game Options 0dfe:1a44 (+ 1b14/1bc6 build, 93fe/9320/939e option items; shown
+ * once by the first coach menu, DS:ad96) and the GPARMS.BIN save 0000:ca84; the pre-game
+ * coach menu (state_match 005d, match_frame_pregame); the team roster window
+ * 0dfe:2416/2484/2632/2602 with the player card 2c70; the roster cursor 0dfe:285e and
+ * Modify Lines 0dfe:4798. Ctrl+Enter (coach menu, Game Options) opens Adjust Joystick
+ * 0dfe:7a20 from joystick.c.
+ *
  * Not ported (TODO, shown as "not ported yet" boxes where the original opens them):
- * Game Options 0dfe:1a44 (also shown once by the first coach menu, DS:ad96), Adjust
- * Joystick 0dfe:7a20 (Ctrl+Enter), Modify Lines 0dfe:4798, Playbook 0dfe:5a8a, the team
- * roster window 0dfe:2416/2484 that 56a0 shows next to its menu (and 2602 closes), the
- * pre-game coach menu (match_sim_setup skips it), music other than COACH.MUS/VICTORY.MUS,
- * the league end of the match (733a, 0dfe:5614, 3fb8, stats saving), and the manual-quiz
- * checksum that 192e/1d34 fold into DS:a964 (the port keeps the value match_sim_setup sets). */
+ * Playbook 0dfe:5a8a (play diagrams drawn with the
+ * SCRIPT bank, the play editor 6146), music other than COACH.MUS/VICTORY.MUS, the league
+ * end of the match (733a, 0dfe:5614, 3fb8, stats saving), and the manual-quiz checksum that
+ * 192e/1d34 fold into DS:a964 (the port keeps the value match_sim_setup sets). */
 #include "match.h"
 
 #include <stdio.h>
@@ -31,6 +36,7 @@
 
 #include "exe.h"
 #include "font.h"
+#include "joystick.h"
 #include "ui.h"
 #include "video.h"
 
@@ -275,10 +281,13 @@ typedef enum {
   M_SUB_CONFIRM,    /* 56a0 time-out Y/N */
   M_NOTICE,         /* stand-in for a screen that is not ported */
   M_END_SUMMARY,    /* 1d22 after the game */
+  M_OPTIONS,        /* 1a44 Game Options */
+  M_LINES,          /* 4798 Modify Lines (roster cursor 285e) */
+  M_JOYSTICK,       /* 7a20 Adjust Joystick (joystick.c) */
 } Mode;
 
-typedef enum { THEN_COACH_TOP, THEN_COACH_MENU, THEN_SUB } Then;
-enum { COACH_SPACE, COACH_PERIOD };
+typedef enum { THEN_COACH_TOP, THEN_COACH_MENU, THEN_SUB, THEN_OPTIONS } Then;
+enum { COACH_SPACE, COACH_PERIOD, COACH_PREGAME };
 
 static Mode     s_mode;
 static Then     s_then;              /* where M_NOTICE / M_SUMMARY return to */
@@ -295,6 +304,7 @@ static uint32_t s_sub_since;
 static char     s_coach_text[2][0x22]; /* DS:aa90 / aab2 */
 static MatchFrameResult s_result;
 static bool     s_ended;
+static uint32_t s_since;             /* menu_run / input_get timeout start (DS:5cac BIOS ticks) */
 
 static bool        s_song_req, s_song_loop;
 static const char *s_song;
@@ -311,6 +321,13 @@ bool match_frame_song(const char **name, bool *loop) {
 bool match_frame_busy(void) { return s_mode != M_NONE; }
 
 static void notice(const char *text, Then then) { s_msg = text; s_then = then; s_mode = M_NOTICE; }
+
+/* 0dfe:7a20 Adjust Joystick (joystick.c), then back to `then` */
+static void adjust_joystick(Then then) {
+  s_then = then;
+  s_mode = M_JOYSTICK;
+  joystick_adjust_start();
+}
 
 /* menu_open for a menu built at run time (0dfe:8216 + 80f0) */
 static void menu_build(Menu *m, unsigned def, int x, int y, int n, const int *value, const char *const *text) {
@@ -329,6 +346,292 @@ static void menu_build(Menu *m, unsigned def, int x, int y, int n, const int *va
   m->w = maxlen * 8 + 16;
   m->h = n * 16 + 8;
   m->current = 0;
+}
+
+static void then(Then t);
+static void sub_show(void);
+
+/* --- GPARMS.BIN (0000:ca84) ---------------------------------------------------------- */
+
+/* 0000:ca84: if DS:0918 (settings changed: Game Options, F1, F2) write DS:0916 bytes from
+ * DS:08ee to GPARMS.BIN at offset 0 (84d8 writes into the existing file). The original
+ * calls it from its main loop between states; the port calls it when the match frame
+ * code hands control back (pre-game menu done, match left). */
+static void f_0000_ca84(void) {
+  if (!RB(0x0918)) return;
+  char path[1100];
+  snprintf(path, sizeof path, "%s%s", match_sim_data_dir() ? match_sim_data_dir() : "", dstr(0x3d88));
+  unsigned n = RW(0x0916);
+  if (n > 0x100) n = 0x100;
+  FILE *f = fopen(path, "r+b");
+  if (!f) f = fopen(path, "wb");
+  if (f) {
+    fwrite(&g_ds[0x08ee], 1, n, f);
+    fclose(f);
+  }
+  WB(0x0918, 0);
+}
+
+/* --- Game Options 0dfe:1a44 ------------------------------------------------------------ */
+
+/* The menu DS:130a (shared with the coach menu) and its option list DS:a64c: per item the
+ * option record { u8 id, u8 n, u16 label, u16 variable, n x { u8 value, u8 -, u16 text } }
+ * and the item text buffer DS:9a90 + 0x28 * i. */
+static Menu     s_opt;
+static unsigned s_opt_rec[16];
+static char     s_opt_text[16][0x28];
+static Then     s_opt_then;
+
+/* 0dfe:939e index of the current value of option record r (first match), or -1 */
+static int f_0dfe_939e(unsigned r) {
+  if (RB(r + 1) == 0) return -1;
+  uint8_t v = RB(RW(r + 4));
+  for (int i = 0; i < RB(r + 1); i++)
+    if (RB(r + 6 + 4u * (unsigned)i) == v) return i;
+  return -1;
+}
+
+/* 0dfe:9320 item text = sprintf("%s%s", label, current choice). (With a value that is not
+ * in the table the original reads past it; the port leaves the text empty.) */
+static void f_0dfe_9320(int i) {
+  unsigned r = s_opt_rec[i];
+  int k = f_0dfe_939e(r);
+  if (k < 0) { s_opt_text[i][0] = 0; return; }
+  snprintf(s_opt_text[i], sizeof s_opt_text[i], dstr(0x52a8), dstr(RW(r + 2)), dstr(RW(r + 8 + 4u * (unsigned)k)));
+}
+
+/* 0dfe:1bc6 append option record r to the menu (80f0, at most 0x14 items) */
+static void f_0dfe_1bc6(unsigned r) {
+  int i = s_opt.count;
+  if (i >= 16) return;
+  s_opt.value[i] = RB(r);            /* the high byte is stack garbage; menu_run returns al */
+  s_opt_rec[i] = r;
+  s_opt.text[i] = s_opt_text[i];
+  s_opt.count++;
+  f_0dfe_9320(i);
+}
+
+/* 0dfe:1b14 build the options menu at (0x28, 0x0c) */
+static void f_0dfe_1b14(void) {
+  memset(&s_opt, 0, sizeof s_opt);
+  s_opt.def = 0x130a;
+  s_opt.x = 0x28;
+  s_opt.y = 0x0c;
+  s_opt.value[0] = RW(0x110a);       /* "Looks OK to me" (0x82) */
+  s_opt.text[0] = dstr(RW(0x110c));
+  s_opt_rec[0] = 0;
+  s_opt.count = 1;
+  if (!RB(0x5998)) {                 /* pre-game only */
+    f_0dfe_1bc6(0x12b0);             /* Player 1: (DS:0900) */
+    f_0dfe_1bc6(0x12ce);             /* Player 2: (DS:0901) */
+    if (RSB(0x08f4) >= 0 && RSB(0x08f5) >= 0) f_0dfe_1bc6(0x12ec); /* Play against each other / on same team (0912) */
+    f_0dfe_1bc6(0x11a2);             /* Minutes per Period (08f1) */
+    f_0dfe_1bc6(0x112a);             /* Players per Team (08f2) */
+  }
+  f_0dfe_1bc6(0x1148);               /* Full / Relaxed / Aussie Rules (08f0) */
+  f_0dfe_1bc6(0x1166);               /* Computer Skill Level (08ef) */
+  f_0dfe_1bc6(0x1184);               /* Game Speed (08ee) */
+  f_0dfe_1bc6(0x1274);               /* Shot-Cam (08f3) */
+  f_0dfe_1bc6(0x1292);               /* Fights (090f) */
+  int maxlen = 0;                    /* 7d70 sizes the window once, at the first draw */
+  for (int i = 0; i < s_opt.count; i++) {
+    int len = (int)strlen(s_opt.text[i]);
+    if (len > maxlen) maxlen = len;
+  }
+  s_opt.w = maxlen * 8 + 16;
+  s_opt.h = s_opt.count * 16 + 8;
+  s_opt.current = 0;
+}
+
+/* 0dfe:93fe the option with id: next choice (wrapping) into its variable, new item text */
+static void f_0dfe_93fe(unsigned id) {
+  int i;
+  for (i = 0; i < s_opt.count; i++)
+    if (i > 0 && (s_opt.value[i] & 0xff) == (int)id) break;
+  if (i >= s_opt.count) return;
+  unsigned r = s_opt_rec[i];
+  int k = (int8_t)(f_0dfe_939e(r) + 1);
+  if (RB(r + 1) <= k) k = 0;
+  WB(RW(r + 4), RB(r + 6 + 4u * (unsigned)k));
+  f_0dfe_9320(i);                    /* 927e: redraw the item */
+}
+
+static void options_open(Then t) {
+  /* d2fb */
+  f_0dfe_1b14();
+  WW(0x5cac, 0x1554);
+  s_opt_then = t;
+  s_since = bios_now();
+  s_mode = M_OPTIONS;
+}
+
+static void options_result(int r) {
+  r &= 0xff;
+  if (r == UI_CTRL_ENTER) {          /* 7eea, 7a20 Adjust Joystick, back to 1a53 */
+    adjust_joystick(THEN_OPTIONS);
+    return;
+  }
+  if (r >= 0xa0) {
+    unsigned id = (unsigned)r & 0x7f;
+    do f_0dfe_93fe(id);
+    while ((r == 0xad || r == 0xae) && RB(0x0900) == RB(0x0901) && RB(0x0900) != 4); /* no shared controller */
+    WB(0x0918, 1);
+  }
+  if (r == 0x80 || r <= 3) {         /* "Looks OK to me" (0x82 -> al 2), Esc, timeout */
+    s_mode = M_NONE;
+    then(s_opt_then);
+  }
+}
+
+/* --- team roster window 0dfe:2416 / 2484, cursor 0dfe:285e -------------------------------- */
+
+/* The window of side s (DS:9394[s]; x = 0 or 0xa0) shows team DS:9a70[s] with roster
+ * DS:a642[s]. DS:a8b2 = lines mode, 9a74 = cursor shown at row DS:ba5a[s] / line b321,
+ * DS:9a72[s] players of 93a8 + 5 s highlighted, a8af = player card (2c70) on. */
+static bool s_roster_open[2];
+
+/* 0dfe:2416 (and 2484): open / refresh the roster window of `team` */
+static void f_0dfe_2416(unsigned team) {
+  team &= 0xff;
+  unsigned side;
+  if (s_roster_open[0] && RB(0x9a70) == team) side = 0;
+  else if (s_roster_open[1] && RB(0x9a71) == team) side = 1;
+  else if (RB(0x599a)) side = team == RB(0x08f8) ? 0 : 1;   /* 2484 */
+  else side = team == RB(0xbaf4) ? 0 : 1;
+  WB(0xad28, 0x0d);                                          /* 6 on CGA */
+  WW(0x9a7e, side);
+  WB(0x9a70 + side, team);
+  /* ce6a(team): the roster; for the match's teams that is DS:08fc / 08fe */
+  WW(0xa642 + 2 * side, RW(team == RB(0x08f8) ? 0x08fc : 0x08fe));
+  WB(0xbabc + side, 0);
+  s_roster_open[side] = true;
+}
+
+/* 0dfe:2602 close the roster window of side s */
+static void f_0dfe_2602(unsigned side) {
+  if (!s_roster_open[side]) return;
+  s_roster_open[side] = false;
+  WB(0x9a70 + side, 0xff);
+  WB(0xbabc + side, 1);
+}
+
+static int roster_count(void) { return RB(RW(0xa642 + 2 * RW(0x9a7e))); }
+
+/* 0dfe:2a12 cursor to (row, line) (the rows are redrawn every frame here) */
+static void f_0dfe_2a12(int row, int line) {
+  WB(0xb321, line);
+  WB(0xba5a + RW(0x9a7e), row);
+}
+
+/* 285e entry */
+static void picker_begin(void) {
+  unsigned side = RW(0x9a7e);
+  WB(0x9a74, 1);
+  if (RSB(0xba5a + side) < 0 || RB(0xba5a + side) >= roster_count()) WB(0xba5a + side, 0);
+  f_0dfe_2a12(RSB(0xba5a + side), RSB(0xb321));
+  s_since = bios_now();
+}
+
+/* 285e loop body for one input code (input_get(2 or 0x12)): 0 while it runs, else the
+ * code; Enter / Space put the cursor row in DS:ae00. Up/Down move the row; Left/Right
+ * move the row too outside lines mode, or the line when DS:bad0; C toggles the card. */
+static int picker_code(int code) {
+  unsigned side = RW(0x9a7e);
+  int n = roster_count();
+  int row = RSB(0xba5a + side), line = RSB(0xb321);
+  bool done = false;
+  switch (code) {
+  case UI_TIMEOUT: case UI_ESC: done = true; break;
+  case UI_SELECT: case UI_SPACE: WB(0xae00, RB(0xba5a + side)); done = true; break;
+  case UI_LEFT: if (!RB(0xa8b2)) row--; else if (RB(0xbad0)) line--; break;
+  case UI_RIGHT: if (!RB(0xa8b2)) row++; else if (RB(0xbad0)) line++; break;
+  case UI_UP: row--; break;
+  case UI_DOWN: row++; break;
+  case 'C': case 'c': WB(0xa8af, RB(0xa8af) == 0); break;
+  default: break;
+  }
+  if (n > 0) {
+    if (row < 0) row = n - 1;
+    if (row >= n) row = 0;
+  }
+  if (line < 0) line = 2;
+  if (line >= 3) line = 0;
+  f_0dfe_2a12(row, line);
+  s_since = bios_now();
+  if (!done) return 0;
+  WB(0x9a74, 0);                     /* 2c2a closes the card */
+  WB(0xbab1, 0);
+  return code;
+}
+
+/* --- Modify Lines 0dfe:4798 --------------------------------------------------------------- */
+
+static int         s_ln_step;        /* 0: pick a position, 1: pick the player for it */
+static unsigned    s_ln_side;        /* [bp-0e] */
+static int         s_ln_px;          /* prompt centre x ([bp-4]) */
+static int         s_ln_pos;         /* [bp-6] slot in the line */
+static const char *s_ln_prompt;
+
+/* the 6 slots of line l of the coached team (GTEAMS record +0x12) */
+static unsigned line_slots(int l) { return (uint16_t)(0xae1c + 0x41 * RSB(0xbaf4) + l * 6); }
+
+/* 4910: "Select a position from one of the three lines." */
+static void lines_select(void) {
+  WB(0x9a72 + s_ln_side, 0);
+  f_0dfe_2416(RB(0xbaf4));
+  s_ln_side = RB(0x9a7e);
+  s_ln_prompt = dstr(0x4a30);
+  WB(0xbad0, 1);
+  s_ln_step = 0;
+  picker_begin();
+  s_mode = M_LINES;
+}
+
+static void lines_begin(void) {
+  WB(0xa8b2, 1);
+  WB(0xa8af, 0);
+  WB(0xb321, 0);
+  s_ln_side = RB(0x9a70) == RB(0xbaf4) ? 0 : 1;
+  s_ln_px = s_ln_side ? 0x14 : 0xf0;
+  WB(0xbabc + s_ln_side, 1);
+  lines_select();
+}
+
+static void lines_code(int code) {
+  int r = picker_code(code);
+  if (r == 0) return;
+  unsigned side = s_ln_side;
+  if (s_ln_step == 0) {
+    if (r <= 2) {                    /* 4960: done */
+      WB(0x9a72 + side, 0);
+      WB(0xa8b2, 0);
+      WB(0xbabc + side, 1);
+      sub_show();                    /* back to the 56a0 loop */
+      return;
+    }
+    unsigned si = line_slots(RSB(0xb321));
+    int cl = -1;
+    for (int k = 0; k < 6; k++)
+      if (RB(si + (unsigned)k) == RB(0xae00)) cl = k;
+    if (cl < 0) { lines_select(); return; }   /* not in that line */
+    s_ln_pos = cl;
+    WB(0x93a8 + side * 5, RB(0xae00));
+    WB(0x9a72 + side, 1);
+    WB(0xbad0, 0);
+    s_ln_prompt = dstr(0x4a6e);      /* "Assign position to which player?" */
+    s_ln_step = 1;
+    picker_begin();
+    return;
+  }
+  if (r > 2 && RB(0x93a8 + side * 5) != RB(0xae00)) {
+    unsigned si = line_slots(RSB(0xb321));
+    for (unsigned k = 0; k < 6; k++)  /* the new player's old slot in this line gets the old one */
+      if (RB(si + k) == RB(0xae00)) { WB(si + k, RB(0x93a8 + side * 5)); break; }
+    WB(si + (unsigned)s_ln_pos, RB(0xae00));
+    WB(0x0e1c, 1);                   /* GTEAMS changed */
+  }
+  WB(0x9a72 + side, 0);              /* 2a60 */
+  lines_select();
 }
 
 /* 0dfe:192e build the coach menu DS:130a at (0x58, 0x50) from the items at DS:110e.. */
@@ -358,6 +661,7 @@ static void f_0dfe_192e(void) {
 static void coach_top(void) {
   if (RB(0x5998) && RB(0x939f)) { s_mode = M_SUMMARY; s_then = THEN_COACH_MENU; return; }
   f_0dfe_192e();
+  s_since = bios_now();
   s_mode = M_COACH;
 }
 
@@ -368,10 +672,21 @@ static void coach_open(int reason) {
   song(dstr(0x4416), true);
   WB(0xad90, 1);
   WW(0x5cac, RB(0x5998) ? 0 : 0x1554);
-  if (RB(0xad96)) {                              /* 1a44 Game Options, first time: TODO */
+  if (RB(0xad96)) {                              /* 1a44 Game Options, the first time */
     WB(0xad96, 0);
+    options_open(THEN_COACH_TOP);
+    return;
   }
   coach_top();
+}
+
+void match_frame_pregame(void) {
+  s_result = MF_RUNNING;
+  s_ended = false;
+  s_roster_open[0] = s_roster_open[1] = false;
+  WB(DS_SIM_ENABLED, 0);                         /* state_match starts the sim only at 00ba */
+  WB(0x5998, 0);                                 /* match_sim_setup set it (state_match 0080) */
+  coach_open(COACH_PREGAME);
 }
 
 /* 528e after the Space coach menu: 939f = 0, 5868, 53fc = 1, 7276 faceoff_setup. Those
@@ -401,11 +716,18 @@ static void space_menu_done(void) {
 }
 
 /* 17d2 exit (1910): set_sim_rate, menu timeout back, then the caller's continuation */
-static void coach_done(void) {
+static void coach_done(int r) {
+  if (r == 0x80) r = 3;
   WW(DS_SIM_STEP, RW(0x0e00 + 2u * RB(0x08ee)));  /* 0000:c77a */
   WW(0x5cac, 0x1554);
   s_mode = M_NONE;
   song(NULL, false);  /* stand-in for the tune 7276 starts (music there is TODO) */
+  if (s_reason == COACH_PREGAME) {               /* state_match 0070..007d */
+    f_0000_ca84();
+    if (r <= 2) { WW(0xbaac, 3); s_result = MF_TO_MENU; }
+    else s_result = MF_PREGAME_PLAY;
+    return;
+  }
   if (s_reason == COACH_PERIOD) {
     if (!RB(DS_MATCH_EXIT)) match_sim_period_break();   /* state_match 0114..0159 */
   } else {
@@ -419,7 +741,7 @@ static void sub_show(void) {
   WB(0x9a82, team);
   WB(0x599a, 1);
   WB(0xbaf4, RB(0x08f8 + team));
-  /* 0dfe:2416(team): the team's roster window: TODO */
+  f_0dfe_2416(RB(0xbaf4));                       /* the team's roster window */
   if (!s_sub_menu_ok) { menu_open(&s_sub_menu, 0x016a); s_sub_menu_ok = true; }
   s_sub_menu.x = team ? 0x10 : 0xb0;             /* DS:016c */
   WW(0x5cac, 0x2aa8);
@@ -428,8 +750,9 @@ static void sub_show(void) {
 }
 
 static void sub_exit(void) {
-  /* 2602(0), 2602(1): close the roster windows (TODO with 2416) */
-  coach_top();
+  f_0dfe_2602(0);
+  f_0dfe_2602(1);
+  then(THEN_COACH_MENU);                         /* back in 17d2: 18a8 -> 184b */
 }
 
 /* 56a0 "Call a Time-Out" */
@@ -454,34 +777,42 @@ static void sub_key(int key) {
   int r = raw & 0xff;            /* al: "Looks OK to me" is 0x80 + 0x82 -> 2 */
   if (r == 0x20 || r == 1 || r == 2) { sub_exit(); return; }
   switch (r) {
-  case 0x80: notice("Modify Lines\n\nnot ported yet", THEN_SUB); return;  /* 0dfe:4798 */
-  case 0x81: notice("Playbook\n\nnot ported yet", THEN_SUB); return;      /* 0dfe:5a8a */
+  case 0x80: lines_begin(); return;                                        /* 0dfe:4798 */
+  case 0x81:                                                               /* 0dfe:5a8a: TODO */
+    f_0dfe_2602(0);
+    f_0dfe_2602(1);
+    notice("Playbook\n\nnot ported yet", THEN_SUB);
+    return;
   case 0x82: sub_timeout(); return;
   default: sub_show(); return;
   }
 }
 
-static void coach_key(int key) {
-  int r = menu_key(&s_menu, key);
-  if (r == 0) return;
+static void coach_result(int r) {
   switch (r) {
   case 0x11: WB(DS_MATCH_EXIT, 1); r = 2; break; /* Ctrl+Q */
   case UI_TIMEOUT: if (RB(0x5998)) r = 0xff; break;
-  case UI_CTRL_ENTER: notice("Adjust Joystick\n\nnot ported yet", THEN_COACH_TOP); return; /* 7a20 */
-  case 0x81: notice("Game Options\n\nnot ported yet", THEN_COACH_TOP); return;            /* 1a44 */
-  case 0x82: case 0x83: s_sub_team = (unsigned)(r - 0x82); sub_show(); return;            /* 56a0 */
-  case 0x84: s_mode = M_SUMMARY; s_then = THEN_COACH_TOP; return;                         /* 1d22 */
+  case UI_CTRL_ENTER: adjust_joystick(THEN_COACH_MENU); return;                          /* 7a20 */
+  case 0x81: options_open(THEN_COACH_MENU); return;                                        /* 1a44 */
+  case 0x82: case 0x83: s_sub_team = (unsigned)(r - 0x82); sub_show(); return;             /* 56a0 */
+  case 0x84: s_mode = M_SUMMARY; s_then = THEN_COACH_MENU; return;                         /* 1d22 */
   default: break;
   }
-  if (r == 0x80 || r <= 3) { coach_done(); return; }
-  coach_top();
+  if (r == 0x80 || r <= 3) { coach_done(r); return; }
+  then(THEN_COACH_MENU);                         /* loop 184b */
+}
+
+static void coach_key(int key) {
+  int r = menu_key(&s_menu, key);
+  if (r != 0) coach_result(r);
 }
 
 static void then(Then t) {
   switch (t) {
   case THEN_COACH_TOP: coach_top(); break;
-  case THEN_COACH_MENU: f_0dfe_192e(); s_mode = M_COACH; break;
+  case THEN_COACH_MENU: f_0dfe_192e(); s_since = bios_now(); s_mode = M_COACH; break;
   case THEN_SUB: sub_show(); break;
+  case THEN_OPTIONS: s_since = bios_now(); s_mode = M_OPTIONS; break;  /* 1a53: same menu again */
   }
 }
 
@@ -581,7 +912,22 @@ void match_frame_key(int key) {
     }
     break;
   }
-  case M_COACH: coach_key(key); break;
+  case M_COACH: s_since = bios_now(); coach_key(key); break;
+  case M_OPTIONS: {
+    s_since = bios_now();
+    int r = menu_key(&s_opt, key);
+    if (r != 0) options_result(r);
+    break;
+  }
+  case M_LINES: {
+    int code = ui_key_code(key, 0);
+    if (code != UI_NONE) lines_code(code);
+    break;
+  }
+  case M_JOYSTICK:
+    joystick_adjust_key(key);
+    if (!joystick_adjust_active()) then(s_then);
+    break;
   case M_SUMMARY:                                /* 5680: " Press RETURN... ", input_get(0) */
     if (ui_key_code(key, 0) != UI_NONE) then(s_then);
     break;
@@ -629,15 +975,29 @@ static void match_end(void) {
   /* league play (DS:add8 = 1/2): 733a, 0dfe:5614, menu_backdrop, 3fb8, stats: TODO */
 }
 
+/* control goes back to the caller (state change): settings to GPARMS.BIN (ca84, main loop) */
+static MatchFrameResult hand_back(void) {
+  MatchFrameResult r = s_result;
+  s_result = MF_RUNNING;
+  s_ended = false;
+  s_mode = M_NONE;
+  s_roster_open[0] = s_roster_open[1] = false;
+  f_0000_ca84();
+  return r;
+}
+
+static bool timed_out(void) { return RW(0x5cac) && bios_now() - s_since >= RW(0x5cac); }
+
 MatchFrameResult match_frame_tick(void) {
-  if (s_result != MF_RUNNING) {
-    MatchFrameResult r = s_result;
-    s_result = MF_RUNNING;
-    s_ended = false;
-    s_mode = M_NONE;
-    return r;
-  }
+  if (s_result != MF_RUNNING) return hand_back();
   switch (s_mode) {
+  case M_COACH: if (timed_out()) coach_result(UI_TIMEOUT); break;
+  case M_OPTIONS: if (timed_out()) options_result(UI_TIMEOUT); break;
+  case M_LINES: if (timed_out()) lines_code(UI_TIMEOUT); break;
+  case M_JOYSTICK:
+    joystick_adjust_tick();
+    if (!joystick_adjust_active()) then(s_then);
+    break;
   case M_PAUSE_WAIT:
     if (--s_wait <= 0) {
       s_mode = M_PAUSE;
@@ -665,13 +1025,7 @@ MatchFrameResult match_frame_tick(void) {
     break;
   default: break;
   }
-  if (s_result != MF_RUNNING) {
-    MatchFrameResult r = s_result;
-    s_result = MF_RUNNING;
-    s_ended = false;
-    s_mode = M_NONE;
-    return r;
-  }
+  if (s_result != MF_RUNNING) return hand_back();
   return MF_RUNNING;
 }
 
@@ -780,6 +1134,103 @@ static void f_0dfe_1d22_draw(void) {
   puts8(dstr(0x4d78));                           /* " Press RETURN... " */
 }
 
+/* text_puts_centred (0dfe:bcae) on x = cx */
+static void puts_centred(int cx, int y, const char *s) {
+  cursor(cx - (int)strlen(s) * 4, y);
+  puts8(s);
+}
+
+/* 0dfe:2632 row i of the roster window of side s (window y 0x18, rows from +8) */
+static void f_0dfe_2632(unsigned side, int i) {
+  unsigned roster = RW(0xa642 + 2 * side);
+  int x = side ? 0xa0 : 0, fill = RB(0xad28);
+  char buf[0x40];
+  cursor(x + 8, 0x18 + 8 + i * 8);
+  if (RB(roster) <= i) {
+    font_set_color(3, fill);
+    puts8(dstr(0x454c));                         /* blank row */
+    return;
+  }
+  int bg = fill;
+  if (RB(0x9a74) && RSB(0xba5a + side) == i) bg = 0;          /* cursor */
+  for (int k = 0; k < RSB(0x9a72 + side); k++)                 /* picked players */
+    if (RB(0x93a8 + side * 5 + (unsigned)k) == i) bg = bg == 0 ? 0x0a : 2;
+  unsigned rec = roster + 0x16u * (unsigned)i + 3;
+  int pos = RB(0x1362 + (RW(rec + 5) & 0xf));   /* "GFFFDD" */
+  if (RB(0xa8b2)) {                              /* lines: name, then the slot in lines 1-3 */
+    font_set_color(3, fill);
+    snprintf(buf, sizeof buf, dstr(0x4560), pos, dstr(rec + 0x0b));
+    puts8(buf);
+    unsigned si = (uint16_t)(0xae1c + 0x41 * RSB(0x9a70 + side));
+    for (int l = 0; l < 3; l++, si += 6) {
+      int cl = 6;
+      for (int k = 0; k < 6; k++)
+        if (RB(si + (unsigned)k) == i) cl = k;
+      font_set_color(3, l == RSB(0xb321) ? bg : fill);
+      puts8(dstr(RW(0x136a + 2u * (unsigned)cl)));  /* " G", " C", "rW", .. "  " */
+    }
+    return;
+  }
+  if (RB(rec + 5) & 0xf) snprintf(buf, sizeof buf, dstr(0x456a), pos, dstr(rec + 0x0b), RB(rec + 2), RB(rec + 3));
+  else snprintf(buf, sizeof buf, dstr(0x457a), pos, dstr(rec + 0x0b));  /* goalie */
+  font_set_color(3, bg);
+  puts8(buf);
+}
+
+/* 0dfe:2484 the roster window of side s: (x, 0x18, 0xa0, 0xb0), fill DS:ad28, frame 3 */
+static void f_0dfe_2484_draw(unsigned side) {
+  int team = RSB(0x9a70 + side);
+  int x = side ? 0xa0 : 0, fill = RB(0xad28);
+  char buf[0x40];
+  ui_window(x, 0x18, 0xa0, 0xb0, fill, 3, false);
+  font_set_color(3, fill);
+  cursor(x + 0x60, 0x18);
+  puts8(dstr(RB(0xa8b2) ? 0x450c : 0x4514));    /* "L 1 2 3" / "   G  A" */
+  cursor(x + 8, 0x18);
+  if (team < 0x14) {
+    unsigned t = (uint16_t)(0x41 * team);
+    puts8(dstr(0xae37 + t));
+    if (RB(0xae42 + t)) {
+      snprintf(buf, sizeof buf, dstr(0x451c), dstr(0xae42 + t));  /* "GM: %s" */
+      puts_centred(x + 0x50, 0x18 + 0xa8, buf);
+    }
+  } else {
+    puts8(dstr(0x4524));                         /* MINOR TEAM */
+  }
+  for (int i = 0; i < 0x14; i++) f_0dfe_2632(side, i);
+}
+
+/* 0dfe:2c70 the player card of the cursor row, beside the roster window */
+static void f_0dfe_2c70_draw(void) {
+  unsigned side = RW(0x9a7e);
+  unsigned roster = RW(0xa642 + 2 * side);
+  int i = RSB(0xba5a + side);
+  if (i < 0 || i >= RB(roster)) return;
+  int x = (side ? 0 : 0xa0) + 0x10, fill = 6;    /* 7 on CGA */
+  char buf[0x60];
+  ui_window(x, 0x30, 0x80, 0x68, fill, 3, true);
+  font_set_color(3, fill);
+  puts_centred(x + 0x40, 0x38, dstr((uint16_t)(0xae37 + 0x41 * RSB(0x9a70 + side))));
+  unsigned rec = roster + 0x16u * (unsigned)i + 3;
+  unsigned w = RW(rec + 5);
+  cursor(x + 8, 0x40);
+  snprintf(buf, sizeof buf, dstr(0x45b4), RB(rec + 8), dstr(rec + 0x0b));   /* "#%-2d %s\n" */
+  puts8(buf);
+  snprintf(buf, sizeof buf, dstr(0x45be), RB(0x1362 + (w & 0xf)));         /* "Position: %c" */
+  puts8(buf);
+  int ht = (int)((w >> 8) & 0xf) + 0x41;
+  snprintf(buf, sizeof buf, dstr(0x45ce), ht / 12, ht % 12, (int)((w >> 12) & 0xf) * 3 + 0xa7, RB(rec + 7) + 0x11);
+  puts8(buf);
+  if (RB(rec + 5) & 0xf) snprintf(buf, sizeof buf, dstr(0x45e8), RB(rec + 2), RB(rec + 3), RB(rec + 4), RW(rec));
+  else snprintf(buf, sizeof buf, dstr(0x461c), RW(rec + 2), RW(rec), RB(rec + 4));  /* goalie */
+  puts8(buf);
+}
+
+static void rosters_draw(void) {
+  for (unsigned s = 0; s < 2; s++)
+    if (s_roster_open[s]) f_0dfe_2484_draw(s);
+}
+
 static void sub_draw(void) {
   if (RB(0x5988)) {                              /* "Time-Out" at (0, 0) */
     font_set_color(0, 3);
@@ -800,13 +1251,22 @@ void match_frame_draw(void) {
     break;
   case M_SUMMARY: case M_END_SUMMARY: f_0dfe_1d22_draw(); break;
   case M_SUB:
+    rosters_draw();
     sub_draw();
     menu_draw(&s_sub_menu, dstr(0x3206));        /* "Coach" */
     break;
   case M_SUB_MSG: case M_SUB_CONFIRM:
+    rosters_draw();
     sub_draw();
     ui_prompt(160, 100, s_msg);
     break;
+  case M_OPTIONS: menu_draw(&s_opt, dstr(0x443a)); break;  /* "Game Options" */
+  case M_LINES:
+    rosters_draw();
+    ui_prompt(s_ln_px, 0x64, s_ln_prompt);
+    if (RB(0x9a74) && RB(0xa8af)) f_0dfe_2c70_draw();
+    break;
   case M_NOTICE: ui_prompt(160, 100, s_msg); break;
+  case M_JOYSTICK: joystick_adjust_draw(); break;
   }
 }

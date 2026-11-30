@@ -66,10 +66,11 @@ static void f_0000_b828(unsigned bp) { (void)bp; }
 /* TODO 0000:b61a (shots): wrist shot / launch the puck from bp, al = 0 or 0x80. */
 /* TODO 0000:bb00 (shots): slap shot from bp. */
 /* TODO 0000:b8e3 penalty_called: bp = offender, di = 0, al = infraction | 0x40 (| 0x80 major). */
-/* TODO 0000:c427 / c432 / c43d: sound effects (0dfe:bb80 with DS:0cec / 0d17 / 0d2b). */
-static void f_0000_c427(void) {}
-static void f_0000_c432(void) {}
-static void f_0000_c43d(void) {}
+/* 0000:c427 / c432 / c43d: sound effects (0dfe:bb80 with DS:0cec / 0d17 / 0d2b, sfx.c). */
+#include "sfx.h"
+static void f_0000_c427(void) { sfx_play(SFX_PUCK); }   /* stick on puck */
+static void f_0000_c432(void) { sfx_play(SFX_CHECK); }  /* player knocked down / falls */
+static void f_0000_c43d(void) { sfx_play(SFX_PICKUP); } /* puck picked up */
 /* 0000:8bae (start a fight between DS:5922 and DS:5924) is in match_fight.c (match.h). */
 /* TODO 0000:5530 next_line(team). */
 static void f_0000_5530(unsigned team) { match_frame_next_line(team); } /* ported in match_frame.c */
@@ -1066,9 +1067,62 @@ static uint8_t sat_inc(unsigned off) { /* inc; jne; dec */
   return v;
 }
 
-/* 0dfe:b0d2 controllers_update (60 Hz). Directions are read every 4th tick,
- * buttons every tick. Joysticks (1c26:0008 axes, 1c26:010d buttons) are not
- * ported: controllers 0/1 stay released. */
+/* --- joysticks (1c26:0008..013b) -------------------------------------------------------
+ * The game port is emulated by joystick.c: SDL axes become RC timing counts and the
+ * buttons the bits of port 0x201. From there the original's code runs unchanged: the
+ * counts are compared with the calibration thresholds (level -3..+3 at +4 x / +5 y), and
+ * 00d4 turns the levels into the direction code +2 and angle +3 from the EXE's tables. */
+#include "joystick.h"
+
+/* 1c26:010d joystick_buttons: port 0x201 bits 4..7 (0 = pressed) -> Joy1 +0/+1, Joy2 +0/+1 */
+static void f_1c26_010d(void) {
+  W16(0x8e4c, 0);
+  W16(0x8e61, 0);
+  uint8_t al = joystick_port_201();
+  if (!(al & 0x10)) W8(0x8e4c, 1);
+  if (!(al & 0x20)) W8(0x8e4d, 1);
+  if (!(al & 0x40)) W8(0x8e61, 1);
+  if (!(al & 0x80)) W8(0x8e62, 1);
+}
+
+/* 1c26:00d4(di = controller): levels +4/+5 -> dir code +2 (DS:307e/3085/308c, a 3x3 grid:
+ * level -1..+1 is the middle) and angle +3 (DS:3095, 7 x 8 by y, x: all 7 levels). */
+static void f_1c26_00d4(unsigned di) {
+  int x = S8(di + 4), y = S8(di + 5);
+  W8(di + 2, R8(0x308c + R8(0x307e + x + 3) + R8(0x3085 + y + 3)));
+  W8(di + 3, R8(0x3095 + (y + 3) * 8 + 3 + x));
+}
+
+/* 1c26:0008 read_joysticks: time the 4 axes (port 0x201 bits 0..3; at most 0xfa0)
+ * into DS:8e14, compare each with its 6 thresholds (DS:8e1c, 12 bytes per axis), then
+ * 00d4 for both joysticks and the buttons 010d. */
+static void f_1c26_0008(void) {
+  const uint16_t *thr = joystick_thresholds(); /* the calibration outlives the per-match DS */
+  for (unsigned i = 0; i < 4 * 6; i++) W16(0x8e1c + i * 2, thr[i]);
+  for (unsigned i = 0; i < 4; i++) {
+    unsigned v = joystick_axis_count((int)i);
+    W16(0x8e14 + i * 2, v > 0xfa0 ? 0xfa0 : v);
+  }
+  unsigned di = 0x8e50;                            /* Joy1 +4 */
+  for (unsigned i = 0; i < 4; i++) {
+    unsigned ax = R16(0x8e14 + i * 2), bx = 0x8e1c + i * 12;
+    int ch = 0;
+    while (ch < 6 && ax >= R16(bx + ch * 2)) ch++;
+    W8(di++, (unsigned)(ch - 3));
+    if (i == 1) di = 0x8e65;                       /* Joy2 +4 */
+  }
+  f_1c26_00d4(0x8e4c);
+  f_1c26_00d4(0x8e61);
+  f_1c26_010d();
+  /* Port: DS:939e / 93a1 "joystick 1 / 2 present" come from the detection 0dfe:7934 at
+   * startup and in Adjust Joystick; ds_init resets them per match, so they are refreshed
+   * here from SDL's device list (the demo's "button ends it" 528e reads them). */
+  W8(0x939e, joystick_present(0));
+  W8(0x93a1, joystick_present(1));
+}
+
+/* 0dfe:b0d2 controllers_update (60 Hz). Directions are read every 4th tick
+ * (joysticks 1c26:0008, keyboard aff0), buttons every tick (1c26:010d, b01f). */
 void f_0dfe_b0d2(void) {
   bool axes = true;
   if (R8(0x5fd7) != 0) {
@@ -1077,8 +1131,10 @@ void f_0dfe_b0d2(void) {
   }
   if (axes) {
     W8(0x5feb, 0);
+    f_1c26_0008();
     f_0dfe_aff0();
   } else {
+    f_1c26_010d();
     f_0dfe_b01f();
   }
   unsigned bx = 0x8e4c;

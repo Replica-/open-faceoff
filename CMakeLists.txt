@@ -21,7 +21,9 @@ add_executable(faceoff
   src/exe.c
   src/font.c
   src/ui.c
+  src/joystick.c
   src/teamsel.c
+  src/league.c
   src/team_colors.c
   src/dsmem.c
   src/match.c
@@ -36,6 +38,7 @@ add_executable(faceoff
   src/lzhuf.c
   src/assets.c
   src/music.c
+  src/sfx.c
   src/midi_file.c
   src/midi_adl.c
   src/midi_win.c
@@ -58,6 +61,11 @@ endif()
 # Decoder test: `ctest --test-dir build/debug` (needs game/ and, for the full check, build/unpacked/
 # from `python tools/unpack.py --all`).
 enable_testing()
+# Sound effect renderer: `sfx_wav ID OUT.wav` (ID 0..6, see src/sfx.h), for listening offline.
+add_executable(sfx_wav tests/sfx_wav.c src/sfx.c src/dsmem.c src/exe.c src/lzhuf.c)
+target_include_directories(sfx_wav PRIVATE src)
+target_link_libraries(sfx_wav PRIVATE PkgConfig::SDL3)
+
 add_executable(lzhuf_test tests/lzhuf_test.c src/lzhuf.c)
 target_include_directories(lzhuf_test PRIVATE src)
 target_link_libraries(lzhuf_test PRIVATE PkgConfig::SDL3)

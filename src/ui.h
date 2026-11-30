@@ -22,6 +22,11 @@ enum {
   UI_UP = 7, UI_DOWN = 8, UI_BKSP = 9, UI_DEL = 10, UI_CTRL_ENTER = 11,
 };
 int ui_key_code(int key, int flags); /* flags: 1 = space is a character, 8 = upper-case letters */
+/* The joystick part of input_poll 0dfe:8f7a (input_joystick 913a, joystick.c): a pad's
+ * button or direction as the BIOS key with the same menu code (Enter, Esc, Space,
+ * arrows), or 0. flags as input_get (2: A = Space, 4: no joystick, 0x10: B = Enter).
+ * Call once per 60 Hz tick while a menu waits for input. */
+int ui_joy_key(int flags);
 
 /* A framed box: fill colour, 1-px frame inset 3 px in `border`, optional drop shadow. */
 void ui_window(int x, int y, int w, int h, int fill, int border, bool shadow);
