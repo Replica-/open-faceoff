@@ -6,6 +6,7 @@
 
 #include "game.h"
 #include "midi_out.h"
+#include "match.h"
 #include "music.h"
 #include "team_colors.h"
 #include "ui.h"
@@ -96,17 +97,43 @@ static void usage(void) {
           "  --screenshot P.bmp  headless: save the last frame\n"
           "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...\n"
           "  --press F:KEY     headless: press KEY at frame F (a character, or esc enter space up down\n"
-          "                    left right bksp del); repeatable");
+          "                    left right bksp del); repeatable\n"
+          "  --hold A:B:KEY    headless: hold KEY from frame A to B (up down left right ins enter space\n"
+          "                    bksp tab lshift home end pgup pgdn, or a letter); repeatable");
 }
 
 #define MAX_PRESSES 512
 typedef struct {
-  bool headless, narrow;
+  bool headless, narrow, dump;
   int max_fps;
   int frames, fps, out_w, out_h, shot_every;
   const char *screenshot;
   int npress, press_frame[MAX_PRESSES], press_key[MAX_PRESSES];
+  int nhold, hold_from[64], hold_to[64], hold_scancode[64];
 } RunConfig;
+
+/* --hold FROM:TO:KEY: key down at frame FROM, up at TO (held keys for the match). */
+static bool parse_hold(RunConfig *rc, const char *s) {
+  int from, to;
+  char key[16];
+  if (rc->nhold >= 64 || sscanf(s, "%d:%d:%15s", &from, &to, key) != 3) return false;
+  static const struct { const char *name; SDL_Scancode sc; } names[] = {
+    { "up", SDL_SCANCODE_UP }, { "down", SDL_SCANCODE_DOWN }, { "left", SDL_SCANCODE_LEFT },
+    { "right", SDL_SCANCODE_RIGHT }, { "ins", SDL_SCANCODE_INSERT }, { "enter", SDL_SCANCODE_RETURN },
+    { "space", SDL_SCANCODE_SPACE }, { "bksp", SDL_SCANCODE_BACKSPACE }, { "tab", SDL_SCANCODE_TAB },
+    { "lshift", SDL_SCANCODE_LSHIFT }, { "home", SDL_SCANCODE_HOME }, { "end", SDL_SCANCODE_END },
+    { "pgup", SDL_SCANCODE_PAGEUP }, { "pgdn", SDL_SCANCODE_PAGEDOWN },
+  };
+  SDL_Scancode sc = SDL_SCANCODE_UNKNOWN;
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (!strcmp(key, names[i].name)) sc = names[i].sc;
+  if (sc == SDL_SCANCODE_UNKNOWN && key[0] >= 'a' && key[0] <= 'z' && !key[1]) sc = (SDL_Scancode)(SDL_SCANCODE_A + key[0] - 'a');
+  if (sc == SDL_SCANCODE_UNKNOWN) return false;
+  rc->hold_from[rc->nhold] = from;
+  rc->hold_to[rc->nhold] = to;
+  rc->hold_scancode[rc->nhold++] = (int)sc;
+  return true;
+}
 
 static bool parse_press(RunConfig *rc, const char *s) {
   int frame;
@@ -131,6 +158,10 @@ static int run_headless(const RunConfig *rc) {
   double accum = 0.0;
   int ticks = 0;
   for (int f = 0; f < rc->frames && !game_wants_exit(); f++) {
+    for (int h = 0; h < rc->nhold; h++) {
+      if (rc->hold_from[h] == f) game_key_event(rc->hold_scancode[h], true);
+      if (rc->hold_to[h] == f) game_key_event(rc->hold_scancode[h], false);
+    }
     for (int p = 0; p < rc->npress; p++)
       if (rc->press_frame[p] == f) { SDL_Log("headless: frame %d press %d (state %s)", f, rc->press_key[p], game_state_name()); game_key(rc->press_key[p]); }
     accum += frame_seconds;
@@ -141,6 +172,7 @@ static int run_headless(const RunConfig *rc) {
   }
   SDL_Log("headless: %d frames at %d fps, %d ticks, state %s, framebuffer %dx%d, checksum %08x",
           rc->frames, rc->fps, ticks, game_state_name(), g_fb.width, VID_H, vid_checksum());
+  if (rc->dump) match_dump();
   if (rc->screenshot) {
     if (!vid_save_bmp(rc->screenshot)) return 1;
     SDL_Log("headless: saved %s", rc->screenshot);
@@ -166,6 +198,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--screenshot") && next) rc.screenshot = argv[++i];
     else if (!strcmp(a, "--shot-every") && next) rc.shot_every = atoi(argv[++i]);
     else if (!strcmp(a, "--press") && next) { if (!parse_press(&rc, argv[++i])) { usage(); return 2; } }
+    else if (!strcmp(a, "--dump-players")) rc.dump = true;
+    else if (!strcmp(a, "--hold") && next) { if (!parse_hold(&rc, argv[++i])) { usage(); return 2; } }
     else if (!strcmp(a, "--music") && next) {
       i++;
       if (!strcmp(next, "adlib")) mcfg.backend = MUSIC_ADLIB;

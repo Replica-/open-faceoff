@@ -81,6 +81,19 @@ static double sim_alpha(void) { return ds_u16(DS_SIM_ACC) / 65536.0; }
 
 void match_draw(void) { match_render(s_prev, sim_alpha()); }
 
+/* Debug: the sim state as text (headless --dump-players). */
+void match_dump(void) {
+  SDL_Log("phase %u  puck x %d y %d z %d owner %d  score %u-%u  clock %u",
+          ds_u8(DS_PHASE), ds_s16(DS_PUCK), ds_s16(DS_PUCK + 2), ds_s16(DS_PUCK + 8),
+          (int)ds_s8(DS_PUCK_OWNER), ds_u8(0x5912), ds_u8(0x5913), ds_u16(0x8fb6));
+  for (int i = 0; i < NUM_PLAYERS; i++) {
+    unsigned p = player_rec(i);
+    SDL_Log("  %2d team %u ctrl %3d act %3u face %3u x %6d y %6d spd %3u flags %02x",
+            i, ds_u8(p + 0x1d), (int)ds_s8(p + 0x17), ds_u8(p), ds_u8(p + 1),
+            ds_s16(p + 2), ds_s16(p + 4), ds_u8(p + 0x16), ds_u8(p + 0x15));
+  }
+}
+
 /* SDL scancode -> PC XT set-1 scancode (extended keys without the E0 prefix, which the
  * original keyboard ISR 0dfe:7084 ignores). 0 = no mapping. */
 static int xt_scancode(SDL_Scancode s) {

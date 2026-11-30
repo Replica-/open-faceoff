@@ -75,6 +75,7 @@ void match_tick(void);           /* one 60 Hz game tick: emulated timer interrup
 bool match_over(void);           /* DS:baa0 */
 void match_draw(void);           /* render with interpolation */
 void match_sdl_key(int sdl_scancode, bool down); /* key matrix from SDL key events */
+void match_dump(void);           /* log the sim state (debug / headless tests) */
 
 /* --- match_ai.c ----------------------------------------------------------- */
 void f_0000_25da(unsigned team); /* team_ai_update (called by the sim tick for team 0 and 1) */

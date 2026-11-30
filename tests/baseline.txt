@@ -14,5 +14,6 @@ match-faceoff  match 426 05053490
 match-600  match 426 c3b6cf25
 match-1800  match 426 e1754dff
 match-43  match 320 0443bcd3
+match-skate  match 426 7f1e7410
 match-219  match 480 a02a1ce0
 match-144fps  match 426 681b71ad

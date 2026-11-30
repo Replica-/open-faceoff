@@ -38,6 +38,7 @@ SCENARIOS = {
     "match-600":       ["--frames", "600"] + TO_MATCH,
     "match-1800":      ["--frames", "1800"] + TO_MATCH,
     "match-43":        ["--frames", "600", "--narrow"] + TO_MATCH,
+    "match-skate":     ["--frames", "1000", "--hold", "700:1000:right"] + TO_MATCH,
     "match-219":       ["--frames", "1200", "--size", "3440x1440"] + TO_MATCH,
     "match-144fps":    ["--frames", "1440", "--fps", "144"] + TO_MATCH,
 }
