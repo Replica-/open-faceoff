@@ -30,8 +30,8 @@ Engine:
   own AdLib instruments. It can also play through a General MIDI bank, a Windows MIDI device, or a
   real or emulated MT-32. See [docs/music.md](docs/music.md).
 
-Keys: the original game's keys (arrows, Enter, Esc, ...). Port extras: `F2` widescreen on/off,
-`F11` fullscreen.
+Keys: the original game's keys (arrows, Enter, Esc, ...). Port extras: `F12` widescreen on/off,
+`Alt+Enter` fullscreen. Options: `--max-fps N` (default 60), `--original-colors`, `--narrow`.
 
 Options: `--music adlib|opl|midi|none`, `--midi-device N`, `--mt32`, `--list-midi`, `--opl-bank N`, `--data DIR`.
 

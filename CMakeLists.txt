@@ -22,11 +22,17 @@ add_executable(faceoff
   src/font.c
   src/ui.c
   src/teamsel.c
+  src/team_colors.c
   src/dsmem.c
   src/match.c
   src/match_sim.c
+  src/match_ai.c
   src/match_players.c
   src/match_render.c
+  src/match_fight.c
+  src/match_shotcam.c
+  src/match_hud.c
+  src/match_frame.c
   src/lzhuf.c
   src/assets.c
   src/music.c

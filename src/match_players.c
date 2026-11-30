@@ -62,8 +62,7 @@ static void f_0000_b752(unsigned bp) { (void)bp; }
 /* TODO 0000:b828 (penalties): checks when bp picks up the puck (phase 4). */
 static void f_0000_b828(unsigned bp) { (void)bp; }
 /* TODO 0000:bc5d (shot cam): leave the shot cam view if DS:53f9 == 1. */
-/* TODO 0000:bc8f (shot cam): slap shot wind-up complete, start the shot cam (bp = shooter). */
-static void f_0000_bc8f(unsigned bp) { (void)bp; }
+/* 0000:bc8f (shot cam start, bp = shooter) is in match_shotcam.c (match.h). */
 /* TODO 0000:b61a (shots): wrist shot / launch the puck from bp, al = 0 or 0x80. */
 /* TODO 0000:bb00 (shots): slap shot from bp. */
 /* TODO 0000:b8e3 penalty_called: bp = offender, di = 0, al = infraction | 0x40 (| 0x80 major). */
@@ -71,10 +70,9 @@ static void f_0000_bc8f(unsigned bp) { (void)bp; }
 static void f_0000_c427(void) {}
 static void f_0000_c432(void) {}
 static void f_0000_c43d(void) {}
-/* TODO 0000:8bae: start a fight between DS:5922 and DS:5924. */
-static void f_0000_8bae(void) {}
+/* 0000:8bae (start a fight between DS:5922 and DS:5924) is in match_fight.c (match.h). */
 /* TODO 0000:5530 next_line(team). */
-static void f_0000_5530(unsigned team) { (void)team; }
+static void f_0000_5530(unsigned team) { match_frame_next_line(team); } /* ported in match_frame.c */
 /* TODO 0000:19e6(player): HUD panel update after switching the human skater (guess). */
 static void f_0000_19e6(unsigned bx) { (void)bx; }
 

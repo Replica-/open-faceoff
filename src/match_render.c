@@ -25,8 +25,9 @@
  * window is g_fb.width wide, centred on the original 320-px window 9a8e..9a8e+320 and clamped
  * to the picture; screen row = rink row - a62c + 0x36 (0 in the full-screen mode 5).
  *
- * Not ported: on-ice text messages (0e2e), team panels (1066/13b4/1700/189e), the HUD
- * variants for 53f8 = 2/3/5 (8172, 9626, 198a), shot cam (view 1) and fight (view 2) screens,
+ * The HUD extras (team panels 1066, 8172, 198a, on-ice text 0d64/0e2e) are in match_hud.c.
+ *
+ * Not ported: shot cam (view 1) and fight (view 2) screens,
  * the back-buffer column refresh in 1a58 (1e23..1f95, incl. setting DS:5997 in jump-scroll
  * mode), the "skip redraw after 5 frames in a faceoff" shortcut of 06c2, and the
  * CGA/EGA/Tandy paths. */
@@ -38,7 +39,10 @@
 #include <string.h>
 
 #include "assets.h"
+#include "team_colors.h"
 #include "video.h"
+
+static void apply_rink_palette(void);
 
 /* --- assets / frame tables ------------------------------------------------ */
 
@@ -131,7 +135,7 @@ bool match_render_load(const char *data_dir) {
     SDL_Log("match_render: %d player frames (expected %d)", s_num_player_frames, NUM_PLAYER_FRAMES);
   (void)s_ebar; (void)s_num_misc_frames; /* loaded like the original; not drawn here */
   ds_w8(0xaa84, 1); /* 0000:5b74: assets loaded */
-  pic_apply_palette(&s_rink);
+  apply_rink_palette();
   s_loaded = true;
   return true;
 }
@@ -617,16 +621,31 @@ static void hud_sprite(const Sprite *s, int x, int y) {
   sprite_blit(s, rx + VID_ORIGIN_X(), y - s->hot_y, false, NULL, 0, 0, g_fb.width, 0x36);
 }
 
+/* Port extra (team_colors.c): each team's own jersey colours, set by f_0000_2512. */
+static uint8_t s_team_lut[2][256];
+static const uint8_t *s_team_remap;
+
 /* DS:6030: the colour remap LUT used by the RLE sprite draw (0 = none). */
-static const uint8_t *cur_remap(void) { return ds_u16(0x6030) == 0x994c ? &g_ds[0x994c] : NULL; }
+static const uint8_t *cur_remap(void) {
+  if (s_team_remap) return s_team_remap;
+  return ds_u16(0x6030) == 0x994c ? &g_ds[0x994c] : NULL;
+}
+
+/* Rink palette + (port extra) the two teams' jersey ramps in unused palette slots. */
+static void apply_rink_palette(void) {
+  pic_apply_palette(&s_rink);
+  if (g_opt_team_colors) team_colors_apply(ds_u8(0x08f8), ds_u8(0x08f9), s_team_lut[0], s_team_lut[1]);
+}
 
 /* --- 0000:2512 team_color_remap (MCGA) ---------------------------------------- */
 static void f_0000_2512(unsigned rec) {
   ds_w8(0xbad8, 0);
   ds_w16(0x6030, 0);
+  s_team_remap = NULL;
   if ((int8_t)ds_u8(rec + 0x17) < 4) ds_w8(0xbad8, 1); /* human: draw the thex marker */
   uint8_t team = ds_u8(rec + 0x1d);
   if (team >= 2) return;
+  if (g_opt_team_colors && ds_u8(0x5681) != 2) { s_team_remap = s_team_lut[team]; return; }
   if (ds_u8(0x08fa + team) == 2) return;
   ds_w16(0x6030, 0x994c);
   if (ds_u8(0x5681) == 2) {
@@ -787,21 +806,100 @@ static void f_0000_0b5e(void) {
   ds_w8(0x53b3, ds_u8(0x5913));
 }
 
-/* 0000:0678: HUD by mode DS:5680. */
+/* 0dfe:c62a of a MISC frame (DS:8f8e[i]) into the HUD buffer DS:ae02; 9626 copies the
+ * rectangle (0x60, 0, 0x80, 0x33) of it to the screen (0dfe:c30c), hence the clip. */
+static void misc_at(int i, int x, int y) {
+  if (i >= s_num_misc_frames || !s_misc_frames[i].spr) return;
+  const Frame *f = &s_misc_frames[i];
+  int hot = f->mirrored ? f->spr->w - f->spr->hot_x : f->spr->hot_x;
+  int l = x - hot;
+  if (l < 0) l = 0;
+  l &= ~1;
+  int ox = VID_ORIGIN_X();
+  sprite_blit(f->spr, ox + l, y - f->spr->hot_y, f->mirrored, NULL, ox + 0x60, 0, ox + 0xe0, 0x33);
+}
+
+/* 0000:96b2: the faceoff spot DS:5944/5946 is within 0x1e of (x, y) (mirrored) -> rdsp. */
+static bool f_0000_96b2(int16_t x, int16_t y) {
+  if (abs16((int16_t)(abs16(ds_s16(0x5944)) - x)) > 0x1e) return false;
+  if (abs16((int16_t)(abs16(ds_s16(0x5946)) - y)) > 0x1e) return false;
+  misc_at(1, 0x60, 0);
+  return true;
+}
+
+/* 0000:9626 HUD mode 3: close-up of the faceoff in the scoreboard area, from the MISC
+ * frames (blsp rdsp rhd1 rhd2 stk0 stk1 puk0 puk1 puk2) at the positions DS:08d2.. */
+static void f_0000_9626(void) {
+  int ox = VID_ORIGIN_X();
+  /* c1cb restores the buffer (the strip already holds it); 2020(0x4c): */
+  vid_fill_rect(ox + 0x60, 0, 0xde - 0x60 + 1, 0x33, 0x4c); /* 7308(1, 0x60, 0, 0xde, 0x32) */
+  vid_fill_rect(ox + 0x60, 0x32, 0xde - 0x60 + 1, 1, 0);    /* a8dc(0x60, 0xde, 0x32) */
+  vid_fill_rect(ox + 0xde, 0, 2, 0x33, 0);                   /* ac52(0xde/0xdf, 0, 0x33), clipped */
+  if (ds_s16(0x5944) == 0 && ds_s16(0x5946) == 0) misc_at(0, 0x60, 0); /* centre ice: blsp */
+  else if (!f_0000_96b2(0x2f0, 0x290)) f_0000_96b2(0x834, 0x2a1);
+  if (ds_u16(0x590a) != 0) {                                 /* 97c9 */
+    unsigned b = ds_u8(0x53cb) * 2u;
+    misc_at(5, ds_u8(0x8e4 + b), ds_u8(0x8e5 + b));
+  }
+  if (ds_u8(0x53c5) != 0) {                                  /* 972f: the puck */
+    int8_t bl = ds_s8(0x53c6);
+    if (bl >= 4) bl = 3;
+    unsigned b = (uint8_t)bl * 2u;
+    int16_t x = ds_u8(0x8d2 + b);
+    int y = ds_u8(0x8d3 + b), i = 6;
+    if (ds_s8(0x53c6) >= 3) {
+      uint16_t ax = (uint16_t)(x - 0x10);
+      ax = (uint16_t)((ax & 0xff00) | ((ax + ds_u8(0x53cc)) & 0xff)); /* add al, [53cc] */
+      bool same = ax == ds_u16(0x8d0);
+      ds_w16(0x8d0, ax);
+      if (!same) i = (ax & 1) ? 8 : 7;
+      x = (int16_t)ax;
+    }
+    misc_at(i, x, y);
+  }
+  if (ds_u8(0x53c4) == 0) {                                  /* 96ee: the sticks */
+    uint8_t bl = ds_u8(0x53c6);
+    bool ok = true;
+    if (ds_u8(0x53c5) != 0) {
+      bl = (uint8_t)(-(int)(uint8_t)(bl - 1) + 1);           /* sub bl,1; neg bl; add bl,1; jl */
+      ok = (int8_t)bl >= 0;
+    }
+    if (ok) misc_at(ds_u8(0x53c5) ? 3 : 2, ds_u8(0x8d2 + bl * 2u), ds_u8(0x8d3 + bl * 2u));
+  }
+  if (ds_u16(0x5908) != 0) {                                 /* 97a6 */
+    unsigned b = ds_u8(0x53ca) * 2u;
+    misc_at(4, ds_u8(0x8da + b), ds_u8(0x8db + b));
+  }
+}
+
+/* 0000:0678: HUD by mode DS:5680, then 0000:1066 team panels (the frame loop calls both
+ * before 06c2). Called every display frame; the HUD rows are a persistent strip and the
+ * stateful parts run once per new snapshot (match_hud.c). */
 static void f_0000_0678(void) {
   if (ds_u8(0xaa84) == 0) return;
+  bool tick = match_hud_frame();
+  bool shown = s_view_top > 0;           /* mode 5: the rink covers the HUD rows */
+  if (shown) match_hud_strip_show();
   switch (ds_u8(0x5680)) {
-  case 0: f_0000_0b5e(); break;
-  case 1: case 4: f_0000_0b5e(); break; /* original: nothing (the previous HUD stays) */
-  case 2: f_0000_0b5e(); break;          /* TODO 0000:8172 */
-  case 3: f_0000_0b5e(); break;          /* TODO 0000:9626 */
-  case 5: break;                         /* TODO 0000:198a */
+  case 0:
+    f_0000_0b5e();                       /* the port's 0b5e repaints the whole strip ... */
+    if (shown) {                         /* ... so put the panels back */
+      match_hud_strip_keep(0, 0x60);
+      match_hud_strip_keep(0xe0, VID_BASE_W);
+    }
+    break;
+  case 1: case 4: break;                 /* the previous HUD stays */
+  case 2: if (tick) match_hud_whistle(); break;     /* 8172 */
+  case 3: if (tick) f_0000_9626(); break;
+  case 5: if (tick) match_hud_clock_text(); break;  /* 198a */
   default:
     ds_w8(0x53f8, 0);
     ds_w8(0x53fa, 1);
     ds_w8(0x53fc, 1);
     break;
   }
+  if (tick) match_hud_panels(s_ebar);    /* 1066 */
+  if (shown) match_hud_strip_save();
 }
 
 /* --- 0000:06c2 match_render ------------------------------------------------- */
@@ -833,7 +931,13 @@ void match_render(const uint8_t *prev, double alpha) {
     ds_w8(0x53fb, 1);
     return;
   }
-  /* TODO views 1 (shot cam: 4ffa) and 2 (fight: afce): the rink is shown instead. */
+  /* The frame loop's fight part (627c intro / return to the rink), then views 1 and 2
+   * (full screen, no HUD; the shot cam keeps the rink palette DS:9648). */
+  apply_rink_palette();
+  if (match_fight_frame()) return;
+  view = ds_u8(0x5681);
+  if (view == 1) { match_shotcam_draw(prev, alpha); return; } /* 0890: SHOTCAM0/1 + 4ffa */
+  if (view == 2) { match_fight_draw(); return; }              /* 094c: FIGHT + afce */
 
   /* One camera step per new snapshot (the original draws one frame per sim tick). A new
    * snapshot is detected by content (or the frame counter DS:baa4, if the glue bumps it). */
@@ -877,15 +981,16 @@ void match_render(const uint8_t *prev, double alpha) {
     }
   }
 
-  pic_apply_palette(&s_rink); /* 06c2 sets the rink palette DS:9648 on a full redraw */
+  apply_rink_palette(); /* 06c2 sets the rink palette DS:9648 on a full redraw */
   /* 0dfe:c1ae + 0dfe:ce6b: rink window -> screen rows 0x36..199 (0..199 in mode 5) */
   pic_blit_rect(&s_rink, s_view_left, s_cam_y, 0, s_view_top, w, VID_H - s_view_top);
   f_0000_20a2();
   f_0000_1fa2();
-  /* 0e2e rink_messages_draw: not ported */
 
   memcpy(snap, s_save, STATE_SIZE);
 
-  /* HUD (the frame loop calls 0678 before 06c2; the rows don't overlap) */
-  if (s_view_top > 0) f_0000_0678();
+  /* HUD: the frame loop calls 0678/1066 before 06c2 (the rows don't overlap the rink),
+   * so on-ice text they add is drawn in the same frame by 0e2e */
+  f_0000_0678();
+  match_hud_rink_text(VID_ORIGIN_X(), s_view_top, s_view_top, VID_H); /* 0e2e rink_messages_draw */
 }

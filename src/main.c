@@ -7,6 +7,7 @@
 #include "game.h"
 #include "midi_out.h"
 #include "music.h"
+#include "team_colors.h"
 #include "ui.h"
 #include "video.h"
 
@@ -89,16 +90,19 @@ static void usage(void) {
           "  --frames N        headless: frames to run (default 120)\n"
           "  --fps N           headless: simulated display rate (default 60)\n"
           "  --size WxH        headless: pretend display size for widescreen (default 1920x1080)\n"
-          "  --narrow          4:3 only (no widescreen)\n"
+          "  --narrow          4:3 only (no widescreen; F12 toggles)\n"
+          "  --max-fps N       frame rate cap (default 60, 0 = unlimited)\n"
+          "  --original-colors the original two uniform sets instead of per-team jerseys\n"
           "  --screenshot P.bmp  headless: save the last frame\n"
           "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...\n"
           "  --press F:KEY     headless: press KEY at frame F (a character, or esc enter space up down\n"
           "                    left right bksp del); repeatable");
 }
 
-#define MAX_PRESSES 32
+#define MAX_PRESSES 512
 typedef struct {
   bool headless, narrow;
+  int max_fps;
   int frames, fps, out_w, out_h, shot_every;
   const char *screenshot;
   int npress, press_frame[MAX_PRESSES], press_key[MAX_PRESSES];
@@ -147,13 +151,15 @@ static int run_headless(const RunConfig *rc) {
 int main(int argc, char **argv) {
   MusicConfig mcfg = { .backend = MUSIC_ADLIB, .adl_bank = 0, .midi_device = -1 };
   const char *data_arg = NULL;
-  RunConfig rc = { .frames = 120, .fps = 60, .out_w = 1920, .out_h = 1080 };
+  RunConfig rc = { .frames = 120, .fps = 60, .out_w = 1920, .out_h = 1080, .max_fps = 60 };
 
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i], *next = i + 1 < argc ? argv[i + 1] : NULL;
     if (!strcmp(a, "--data") && next) data_arg = argv[++i];
     else if (!strcmp(a, "--headless")) rc.headless = true;
     else if (!strcmp(a, "--narrow")) rc.narrow = true;
+    else if (!strcmp(a, "--max-fps") && next) rc.max_fps = atoi(argv[++i]);
+    else if (!strcmp(a, "--original-colors")) g_opt_team_colors = false;
     else if (!strcmp(a, "--frames") && next) rc.frames = atoi(argv[++i]);
     else if (!strcmp(a, "--fps") && next) rc.fps = atoi(argv[++i]) > 0 ? atoi(argv[i]) : 60;
     else if (!strcmp(a, "--size") && next) { i++; if (sscanf(next, "%dx%d", &rc.out_w, &rc.out_h) != 2) { usage(); return 2; } }
@@ -227,9 +233,10 @@ int main(int argc, char **argv) {
       if ((ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) && !ev.key.repeat)
         game_key_event((int)ev.key.scancode, ev.type == SDL_EVENT_KEY_DOWN);
       if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+        /* Port keys avoid the original's: F1/F2 are match keys, F11 is a fire/select key. */
+        if (ev.key.key == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT)) { vid_toggle_fullscreen(); continue; }
         switch (ev.key.key) {
-        case SDLK_F11: vid_toggle_fullscreen(); break;
-        case SDLK_F2: vid_set_widescreen(!vid_is_widescreen()); break;
+        case SDLK_F12: vid_set_widescreen(!vid_is_widescreen()); break;
         default: {
           int a = key_to_bios(ev.key.key, ev.key.mod);
           if (a) game_key(a);
@@ -251,6 +258,17 @@ int main(int argc, char **argv) {
 
     game_render(accum / tick_seconds);
     vid_present();
+
+    /* Frame cap (--max-fps, default 60): the sim keeps its own rate; frames in between
+     * are interpolated, so 60 is smooth without burning a high-refresh display's budget. */
+    if (rc.max_fps > 0) {
+      static Uint64 next_frame;
+      Uint64 period = SDL_GetPerformanceFrequency() / (Uint64)rc.max_fps;
+      Uint64 t = SDL_GetPerformanceCounter();
+      if (next_frame == 0 || t > next_frame + period) next_frame = t;
+      next_frame += period;
+      if (next_frame > t) SDL_DelayPrecise((Uint64)((double)(next_frame - t) / freq * 1e9));
+    }
   }
 
   music_shutdown();

@@ -75,3 +75,72 @@ void match_tick(void);           /* one 60 Hz game tick: emulated timer interrup
 bool match_over(void);           /* DS:baa0 */
 void match_draw(void);           /* render with interpolation */
 void match_sdl_key(int sdl_scancode, bool down); /* key matrix from SDL key events */
+
+/* --- match_ai.c ----------------------------------------------------------- */
+void f_0000_25da(unsigned team); /* team_ai_update (called by the sim tick for team 0 and 1) */
+void f_0000_3364(void);          /* player_ai_orders for the players at DS:9382 (1 if DS:934e >= 2) */
+void f_0000_3830(unsigned p);    /* set up order 2 (drift back to position) for record p */
+void f_0dfe_5b54(void);          /* load PLAYBOOK.BIN -> DS:b324 once (DS:baa8); 25da does it if needed */
+/* defined in match_sim.c (glue to its static helpers, for match_ai.c) */
+void match_sim_ai_73da(unsigned p);    /* player ratings */
+void match_sim_ai_58f4(unsigned team); /* CPU line change */
+void match_sim_ai_598c(unsigned team); /* pull/return the goalie */
+const char *match_sim_data_dir(void);  /* as given to match_sim_set_data_dir */
+
+/* --- match_fight.c -------------------------------------------------------- */
+void f_0000_8bae(void);          /* fight_begin: DS:5922 vs DS:5924, phase 8 (skate together) */
+void f_0000_a968(void);          /* fight_start: phase 7, view 2 (from 0418 phase 8 / setup) */
+void f_0000_a9e5(void);          /* fight sim tick (phase 7, once DS:ad10 is set) */
+/* The frame loop's fight part (state_match 0160..017e), called by match_render() before it
+ * draws: runs the fight intro 627c (snapshot phase 7, DS:ad10 == 0; returns true while its
+ * screen is up, drawn) and the return to the rink after the fight (5b74 -> 676c). */
+bool match_fight_frame(void);
+void match_fight_draw(void);     /* view 2: FIGHT picture + 0000:afce */
+/* Helpers defined in match_sim.c (its fight / shot cam block) for match_fight.c / match_shotcam.c */
+void match_sim_stoppage(void);             /* 0000:83aa everybody back to position */
+void match_sim_faceoff_spot(void);         /* 0000:86e0 next faceoff spot -> DS:5944/5946 */
+void match_sim_keep_in_rink(unsigned p);   /* 0000:31be AI target inside the rink */
+void match_sim_goal(unsigned side);        /* 0000:b985 goal_scored(side) */
+/* (and match_sim_data_dir(), declared above) */
+
+/* --- match_shotcam.c ------------------------------------------------------ */
+void f_0000_bc8f(unsigned bp);   /* slap shot wound up by bp: start the shot cam (sets DS:5ab7/5abc) */
+void f_0000_be85(void);          /* shot cam puck flight (from b112) */
+void f_0000_c0de(void);          /* shot cam goalie control (0418 phase 4) */
+void f_0000_c2f5(void);          /* shot cam end (from be85 and the 02e6 countdown DS:5ad1) */
+void match_shotcam_draw(const uint8_t *prev, double alpha); /* view 1 (06c2 0890 + 4ffa) */
+
+/* --- match_hud.c ---------------------------------------------------------- */
+/* HUD extras (docs/match.md section 3): team panels 0000:1066, the whistle text 8172, the
+ * clock text 198a, on-ice text 0d64/0e2e. The HUD rows 0..0x35 are kept as a persistent
+ * 320 x 0x36 strip; match_render's HUD dispatch (0678) uses these once per display frame. */
+#include "assets.h"
+bool match_hud_frame(void);              /* first: true if this frame shows a new snapshot */
+bool match_hud_first(void);              /* first frame of the match (forced redraw) */
+void match_hud_strip_show(void);         /* saved strip -> screen rows 0..0x35 */
+void match_hud_strip_keep(int x0, int x1); /* saved strip columns [x0, x1) -> screen again */
+void match_hud_strip_save(void);         /* screen rows 0..0x35 -> strip */
+void match_hud_panels(const Sprite *ebar); /* 0000:1066 (once per new snapshot) */
+void match_hud_whistle(void);            /* 0000:8172 HUD mode 2 (once per new snapshot) */
+void match_hud_clock_text(void);         /* 0000:198a HUD mode 5 (once per new snapshot) */
+/* 0000:0d64 on-ice text at (x, y) of the rink view, colour, bg, duration in 60 Hz ticks */
+void match_hud_text(int x, int y, const char *text, unsigned color, unsigned bg, unsigned dur);
+/* 0000:0e2e draw the on-ice texts; (ox, oy) = screen position of the view's (0, 0), rows [y0, y1) */
+void match_hud_rink_text(int ox, int oy, int y0, int y1);
+
+/* --- match_frame.c -------------------------------------------------------- */
+/* The frame loop's keyboard 0000:528e (F1/F2, Ctrl+P pause, Ctrl+Q abort, Space coach menu,
+ * per-side line/play/goalie keys), the coach menu 0dfe:17d2 with Coach 0000:56a0, the period
+ * break and the match end (state_match 00f6..0159, 01b0..02e0). Prompts and menus are
+ * non-blocking: the caller keeps calling match_tick() (the original's ISR keeps running;
+ * the sim itself is held by DS:0042 = 0 or phase 6, as in the original) and draws
+ * match_frame_draw() over match_draw(). */
+typedef enum { MF_RUNNING, MF_TO_MENU, MF_TO_QUIT_PROMPT, MF_TO_TITLE } MatchFrameResult;
+void match_frame_key(int bios_key);      /* one key from the BIOS buffer (getkey) */
+MatchFrameResult match_frame_tick(void); /* per 60 Hz tick, after match_tick() */
+bool match_frame_busy(void);             /* a prompt or menu is open */
+void match_frame_draw(void);             /* the open prompt / menu */
+/* A music change requested by the frame code (name NULL = stop); true once per request. */
+bool match_frame_song(const char **name, bool *loop);
+void match_frame_next_line(unsigned team);  /* 0000:5530 next_line (also the B button) */
+void match_frame_pull_goalie(unsigned team); /* 0000:598c pull / return the goalie */

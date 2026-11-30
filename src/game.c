@@ -168,15 +168,34 @@ static void menu_result(int r) {
   }
 }
 
+static bool s_swallow_key; /* the BIOS word of a Ctrl+letter was already sent */
+
 void game_key_event(int sdl_scancode, bool down) {
   if (s_state == G_MATCH) match_sdl_key(sdl_scancode, down);
+  if ((s_state == G_MATCH || s_state == G_DEMO) && down) {
+    /* BIOS words main.c's key_to_bios doesn't make: F1/F2 (0x3b00/0x3c00) and Ctrl+letter
+     * (ASCII 1..26, e.g. Ctrl+P 0x10, Ctrl+Q 0x11) for the frame loop's keyboard 528e. */
+    if (sdl_scancode == SDL_SCANCODE_F1) match_frame_key(0x3b00);
+    else if (sdl_scancode == SDL_SCANCODE_F2) match_frame_key(0x3c00);
+    else if (SDL_GetModState() & SDL_KMOD_CTRL) {
+      SDL_Keycode k = SDL_GetKeyFromScancode((SDL_Scancode)sdl_scancode, SDL_KMOD_NONE, false);
+      if (k >= 'a' && k <= 'z') {
+        match_frame_key((sdl_scancode << 8) | (int)(k - 'a' + 1));
+        s_swallow_key = true; /* key_to_bios sends the plain letter next */
+      }
+    }
+  }
 }
 
 void game_key(int key) {
   int ascii = key & 0xff;
   switch (s_state) {
   case G_TITLE: intro_key(ascii == 0 ? 0x100 : ascii); break;
-  case G_DEMO: enter(G_MENU); break; /* any key leaves the demo (as on the title) */
+  case G_DEMO:   /* any key ends the demo (528e); game_tick then goes to the menu */
+  case G_MATCH:  /* the frame loop's keyboard 528e; play keys go through game_key_event */
+    if (s_swallow_key) { s_swallow_key = false; break; }
+    match_frame_key(key);
+    break;
   case G_QUIT_PROMPT:
     if (ascii == 'y' || ascii == 'Y') s_state = G_EXIT;
     else if (ascii) enter(s_after_prompt);
@@ -198,11 +217,6 @@ void game_key(int key) {
       break;
     }
     break;
-  case G_MATCH:
-    /* The frame loop's keys (0000:528e: F1/F2, Ctrl+P, Ctrl+Q, Space coach menu) are not
-     * ported yet; Esc ends the match for now. Play keys go through game_key_event. */
-    if (ascii == 27) enter(G_MENU);
-    break;
   default: break;
   }
 }
@@ -219,10 +233,21 @@ void game_tick(void) {
     break;
   case G_DEMO:
   case G_MATCH:
-    match_tick();
-    if (ds_u8(0x9354)) match_sim_period_break(); /* frame loop 0000:00c6: period over */
-    if (match_over()) enter(s_state == G_DEMO ? G_TITLE : G_MENU);
+  {
+    match_tick();  /* keeps running under the prompts / menus, like the original's ISR */
+    /* frame loop: period break -> coach menu, match end (summary, demo, abort) */
+    MatchFrameResult r = match_frame_tick();
+    const char *song;
+    bool loop;
+    if (match_frame_song(&song, &loop)) {
+      if (song) play_song(song, loop);
+      else music_stop();
+    }
+    if (r == MF_TO_MENU) enter(G_MENU);
+    else if (r == MF_TO_TITLE) enter(G_TITLE);
+    else if (r == MF_TO_QUIT_PROMPT) { s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); } /* state 2 */
     break;
+  }
   case G_MENU:
     s_menu_ticks++;
     if (bios_ticks(s_menu_ticks) >= s_menu_deadline) menu_result(UI_TIMEOUT);
@@ -250,7 +275,7 @@ static void draw_menu_backdrop(void) {
 void game_render(double alpha) {
   switch (s_state) {
   case G_TITLE: intro_render(alpha); break;
-  case G_DEMO: case G_MATCH: match_draw(); break;
+  case G_DEMO: case G_MATCH: match_draw(); match_frame_draw(); break;
   case G_MENU:
     draw_menu_backdrop();
     menu_draw(&s_menu, exe_ds_str(STR_SELECT));

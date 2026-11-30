@@ -6,25 +6,14 @@
  * functions taking/returning those values.
  *
  * Not ported here (local stubs marked TODO): team AI (0000:25da, 3364, 3830),
- * fights (a968, a9e5, 627c), the shot cam (c0de, be85, c2f5), sound effects
- * (0dfe:bb80) and music (cc22), goalie pulling (598c, 5abe), penalty
+ * sound effects (0dfe:bb80) and music (cc22), goalie pulling (598c, 5abe), penalty
  * assessment for a player (b90c with a player, i.e. 82fa/8500 for fouls).
- *
- * Fights and the shot cam are kept out like this:
- *  - nothing in this file enters phases 7..9 or sets the view mode DS:53f9 = 1;
- *  - the demo's "fight every 3rd demo" (6e52 sets phase 7) falls back to a
- *    normal faceoff in match_sim_setup();
- *  - if another file enters them anyway (8bae fight start, bc8f shot cam),
- *    f_0000_02e6 turns the shot cam off (bc5d) and turns a fight phase into a
- *    new faceoff (7276) before doing anything else. See FIGHTS_PORTED /
- *    SHOTCAM_PORTED. */
+ * Fights (8bae, a968, a9e5, 627c) are in match_fight.c, the shot cam (bc8f, c0de,
+ * be85, c2f5) in match_shotcam.c. */
 #include "match.h"
 
 #include <stdio.h>
 #include <string.h>
-
-#define FIGHTS_PORTED  0
-#define SHOTCAM_PORTED 0
 
 /* Extra entry points of this file (not in match.h yet). */
 
@@ -56,46 +45,30 @@ static void f_0000_c427(void) { sound_fx(0x0cec); }               /* stick on pu
 static void f_0000_c453(void) { sound_fx(0x0d4a); }               /* goal horn */
 static void f_0000_c41c(void) { sound_fx(0x0cbe); }               /* slap shot (guess: bb80 with its own table) */
 
-static void f_0000_a968(void) {}                 /* TODO fight_start (phase 7); never reached, see top */
-static void f_0000_a9e5(void) {}                 /* TODO fight sim */
-static void f_0000_c0de(void) {}                 /* TODO shot cam goalie */
-static void f_0000_be85(void) {}                 /* TODO shot cam puck */
-static void f_0000_c2f5(void) {}                 /* TODO shot cam end */
-static void f_0000_598c(unsigned team) { (void)team; } /* TODO pull/return goalie (keyboard/AI) */
+/* Fights (a968, a9e5: match_fight.c) and the shot cam (c0de, be85, c2f5: match_shotcam.c)
+ * are in match.h. Glue to the static helpers of this file they use: */
+static void f_0000_83aa(void);
+static void f_0000_86e0(void);
+static void f_0000_31be(unsigned p);
+static void f_0000_b985(unsigned side);
+void match_sim_stoppage(void) { f_0000_83aa(); }
+void match_sim_faceoff_spot(void) { f_0000_86e0(); }
+void match_sim_keep_in_rink(unsigned p) { f_0000_31be(p); }
+void match_sim_goal(unsigned side) { f_0000_b985(side); }
+static void f_0000_598c(unsigned team) { match_frame_pull_goalie(team); } /* ported in match_frame.c */
 static unsigned f_0000_5abe(unsigned team) {     /* TODO extra attacker for a pulled goalie */
   return RB(RW(0x590c + 2 * team) + 0x12 + RB(0x5910 + team) * 6);
 }
 
-/* Placeholder for the team AI (TODO 0000:25da / 3364 / 3830). The real AI walks
- * each player to its target (+0c,+0e) and clears flag +15&1 when it arrives
- * (0000:363d); without that the faceoff (phase 1 -> 937c) would never start.
- * Until it is ported, players flagged "going to target" are put there at once. */
-static void ai_placeholder_snap(unsigned p) {
-  if (!(RB(p + 0x15) & 1)) return;
-  int16_t tx = RSW(p + 0x0c), ty = RSW(p + 0x0e);
-  if (RB(p + 0x15) & 0x20 && RB(p + 0x22) == 0)    /* goalie in the net: own goal (team 0 defends -x) */
-    tx = RB(p + 0x1d) == 0 ? -0xa50 : 0xa50;
-  WW(p + 0x02, tx);
-  WW(p + 0x04, ty);
-  WW(p + 0x06, 0);
-  WW(p + 0x08, 0);
-  WB(p + 0x16, 0);
-  WB(p + 0x01, RB(p + 0x21));
-  WB(p + 0x15, RB(p + 0x15) & 0x7e);
-}
-static void f_0000_25da(unsigned team) {         /* TODO team_ai_update(team): CPU players idle */
-  for (int i = 0; i < 6; i++) {
-    unsigned p = player_rec((int)team * 6 + i);
-    if (RB(p) != 0) ai_placeholder_snap(p);
-  }
-}
-static void f_0000_3364(void) {                  /* TODO player_ai_orders on DS:9382 (count by DS:934e) */
-  unsigned p = RW(0x9382);
-  int n = RB(0x934e) >= 2 ? 1 : 6;
-  for (int i = 0; i < n; i++, p += PLAYER_SIZE)
-    if (RB(p) != 0) ai_placeholder_snap(p);
-}
-static void f_0000_3830(unsigned p) { (void)p; } /* TODO AI: set up order 2 (return to position) */
+/* Team AI: 0000:25da / 3364 / 3830 are in match_ai.c (see match.h). Glue for
+ * match_ai.c to the static helpers of this file (defined further down). */
+static void f_0000_73da(unsigned p);
+static void f_0000_58f4(unsigned team);
+static char s_data_dir[1024];
+void match_sim_ai_73da(unsigned p) { f_0000_73da(p); }
+void match_sim_ai_58f4(unsigned team) { f_0000_58f4(team); }
+void match_sim_ai_598c(unsigned team) { f_0000_598c(team); }
+const char *match_sim_data_dir(void) { return s_data_dir; }
 
 /* --- math helpers (0dfe:af..) --------------------------------------------- */
 /* 0dfe:af2e sin (256 per turn, table DS:2832, result -63..63); af2c = cos. */
@@ -1921,9 +1894,6 @@ static void f_0000_0418(void) {
 
 /* 0000:02e6 match_sim_tick */
 void f_0000_02e6(void) {
-  if (!SHOTCAM_PORTED && RB(0x53f9) == 1) f_0000_bc5d();
-  if (!FIGHTS_PORTED && PHASE() >= 7 && PHASE() <= 9) f_0000_7276();
-
   if (PHASE() == 4 || PHASE() == 5 || PHASE() == 3) {
     uint8_t c = RB(0x5987);
     WB(0x5987, c - 1);
@@ -2000,8 +1970,13 @@ void match_sim_setup(void) {
   f_0000_6e52();
   f_0000_0a5c();
   WB(0xaa84, 1);                         /* assets loaded (5b74 is the renderer's) */
-  if (PHASE() == 7 && !FIGHTS_PORTED) WB(DS_PHASE, 1); /* TODO demo fight: 627c + a968 */
-  if (PHASE() != 7) f_0000_7276();
+  if (PHASE() != 7) {
+    f_0000_7276();
+  } else {                               /* demo fight (6e52); 627c runs from match_render() */
+    WW(0x5922, 0x542b);
+    WW(0x5924, 0x553f);
+    f_0000_a968();
+  }
   /* 0000:c77a set_sim_rate */
   WW(DS_SIM_STEP, RW(0x0e00 + 2 * RB(0x08ee)));
   WB(DS_SIM_READY, 0);
