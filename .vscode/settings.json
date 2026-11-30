@@ -1,0 +1,18 @@
+{
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/debug/compile_commands.json",
+  "C_Cpp.default.compilerPath": "C:/msys64/ucrt64/bin/gcc.exe",
+  "C_Cpp.default.cStandard": "c17",
+  "cmake.configureOnOpen": false,
+  "files.associations": { "*.h": "c" },
+  "workbench.colorCustomizations": {
+    "titleBar.activeBackground": "#9b1c1c",
+    "titleBar.activeForeground": "#ffffff",
+    "titleBar.inactiveBackground": "#9b1c1c99",
+    "titleBar.inactiveForeground": "#ffffffcc",
+    "activityBar.background": "#9b1c1c",
+    "activityBar.foreground": "#ffffff",
+    "activityBar.inactiveForeground": "#ffffff99",
+    "statusBar.background": "#7f1717",
+    "statusBar.foreground": "#ffffff"
+  }
+}

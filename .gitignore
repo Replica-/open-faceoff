@@ -1,0 +1,7 @@
+build/
+*.exe
+*.dll
+__pycache__/
+
+# Original game data is copyrighted: keep it local, never commit it.
+game/
