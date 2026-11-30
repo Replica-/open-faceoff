@@ -7,16 +7,24 @@ The original game data is **not** in this repository. Put your own copy in `game
 
 ## Status
 
-In progress. Ported from the original code so far (see [docs/game-flow.md](docs/game-flow.md)):
+Playable. Ported function by function from the original code (see [docs/game-flow.md](docs/game-flow.md)
+and [docs/match.md](docs/match.md)):
 
 - **Title sequence:** the PRESENT and FACE pictures, the logo flying in, and the credits roll, with
   the original timing and skip rules.
-- **Main menu**, quit dialog, and the attract loop (title → demo → menu → title).
+- **Main menu**, quit dialog, and the attract loop (title → demo match → menu → title).
 - **Exhibition team selection** with the league table (GTEAMS.BIN).
+- **The match:** skating, checking, passing and shooting, goalies, the team AI and its playbook, the
+  referee, faceoffs, offside, penalties, fights, the shot-on-goal close-up, line changes, the period
+  clock, the scoreboard and team panels, on-ice messages, pause/abort, and the box scores between
+  periods. Keyboard controls are the original's (Kb1: arrows/Home/End/PgUp/PgDn + Ins/Enter, Kb2: QWE/AD/ZXC + S/Space).
 - The game's window, menu, prompt and 8×8 text systems, read from the original EXE's tables at runtime.
 
-**Not ported yet:** the match itself, League Play, and Adjust Joystick. A placeholder rink scene stands
-in for the attract-mode demo match.
+Port extras: per-team jersey colours, widescreen (the rink view widens up to 21:9), and smooth
+rendering at up to 60 fps (the original updates the match only about 9 times a second; the port
+keeps that rate and interpolates between steps).
+
+**In progress:** League Play, Game Options, Modify Lines / Playbook, joystick/gamepad support, sound effects.
 
 Engine:
 
