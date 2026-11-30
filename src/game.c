@@ -13,6 +13,7 @@
 #include "league.h"
 #include "lzhuf.h"
 #include "match.h"
+#include "sfx.h"
 #include "teamsel.h"
 #include "ui.h"
 #include "video.h"
@@ -90,6 +91,7 @@ static uint8_t s_pre_parms[42];   /* DS:08ee.. before match_sim_setup (its 6e52 
 static bool start_match(bool demo) {
   if (s_league_match) league_ds_save();  /* the league's DS (GTSTAT, GTEAMS, rosters) survives ds_init */
   ds_init();
+  match_sim_rosters_forget(); /* c792 -> 0000:d15e (ds_init zeroed DS:aa8e: "slots hold team 0") */
   load_into_ds("GPARMS.BIN", 0x08ee, ds_u16(0x0916)); /* 0000:ca64: DS:0916 (40) bytes; 0916 is the size */
   if (!load_into_ds("GTEAMS.BIN", 0xae0a, 20 * 0x41)) return false;
   if (s_league_match) league_ds_restore(); /* teams DS:08f4..08f9 and DS:add8 = 1 from 0dfe:523a */
@@ -212,6 +214,13 @@ static bool s_swallow_key; /* the BIOS word of a Ctrl+letter was already sent */
 
 void game_key_event(int sdl_scancode, bool down) {
   if (s_state == G_MATCH) match_sdl_key(sdl_scancode, down);
+  /* Ctrl+S in every state: the keyboard ISR's key hook 0dfe:bc22 (installed by baca at
+   * start-up) toggles the sound flag DS:6012 and swallows the key (7166: never buffered). */
+  if (down && sdl_scancode == SDL_SCANCODE_S && (SDL_GetModState() & SDL_KMOD_CTRL)) {
+    ds_w8(0x6012, sfx_toggle_mute() ? 1 : 0);
+    s_swallow_key = true;            /* key_to_bios sends the plain 's' next */
+    return;
+  }
   if ((s_state == G_MATCH || s_state == G_DEMO) && down) {
     /* BIOS words main.c's key_to_bios doesn't make: F1/F2 (0x3b00/0x3c00) and Ctrl+letter
      * (ASCII 1..26, e.g. Ctrl+P 0x10, Ctrl+Q 0x11) for the frame loop's keyboard 528e. */
@@ -229,11 +238,11 @@ void game_key_event(int sdl_scancode, bool down) {
 
 void game_key(int key) {
   int ascii = key & 0xff;
+  if (s_swallow_key) { s_swallow_key = false; return; }
   switch (s_state) {
   case G_TITLE: intro_key(ascii == 0 ? 0x100 : ascii); break;
   case G_DEMO:   /* any key ends the demo (528e); game_tick then goes to the menu */
   case G_MATCH:  /* the frame loop's keyboard 528e; play keys go through game_key_event */
-    if (s_swallow_key) { s_swallow_key = false; break; }
     match_frame_key(key);
     break;
   case G_QUIT_PROMPT:

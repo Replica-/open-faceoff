@@ -10,13 +10,15 @@
  *   45dc championship (VICTORY), 574a/5906/42b0 tournament history, 56ba standings,
  *   0e76/1038/1174 league table in league mode, 5680 "Press RETURN...", 4bb2/4bca reset,
  *   2ef8/2f7a team to manage / buy franchise, 3198/8d64/8db0 text entry, 3018/30ec GM menu,
- *   2416/2484/2632/2602 roster windows, 3272 edit names, 330e/339c/342a, 285e player picker
- *   (edit mode), 3236 sell franchise.
+ *   2416/2484/2632/2602 roster windows, 3272 edit names, 330e/339c/342a, 285e roster cursor
+ *   (2a12, player card 2c70 from match_frame.c), 2a94/2a60/2ba0 picking players, 3236 sell.
+ *   GM functions: 3820 Make Trade Offer (39d2, 3a02, 3b1e, 38de other GM, 3cdc CPU answer),
+ *   362e/36d2 Move Players, 353a Retire Players (2e3e retired roster 0x28 back to the
+ *   minors), 37cc roster size check, 3d78 Coach Functions with 4798 Modify Lines; roster
+ *   changes 21e0 (233c remove, 22ec append, 23e0 sizes, 1378 line repair).
  *   0000:cdec/ce2c GTEAMS, d1ce/d1ee GTSTAT, ce6a/d0bc/d0fc/d148/d15e roster cache,
  *   d214/cf82/d344 (+ d6a2, d6da) league roster updates, 733a games played.
- * Not ported (notice box instead): GM functions Make Trade Offer (0dfe:3820), Move Players
- * (362e), Retire Players (353a), Coach Functions (3d78 -> playbook 5a8a); the player card
- * ('C' in the player picker, 0dfe:2a12 -> 2c70).
+ * Playbook (Coach Functions -> 0dfe:5a8a) is the port in match_frame.c (playbook_open/...).
  *
  * The original blocks in its menus and waits; here each wait is a mode of a state machine
  * fed by league_key / league_tick, and every frame redraws the open windows in the order
@@ -1070,38 +1072,238 @@ static void table_open(bool gm_col, bool sorted) {
   win_open(W_TABLE);
 }
 
-/* roster windows (0dfe:2484 / 2632) */
-static int      s_rteam[2] = { -1, -1 };   /* DS:9a70 */
-static unsigned s_rptr[2];                 /* DS:a642 */
-static bool     s_picking;                 /* DS:9a74 cursor shown */
-static int      s_player_team;             /* 342a team being edited */
-static int      s_rcur[2];                 /* DS:ba5a */
+/* --- roster windows 0dfe:2416 / 2484 / 2632 / 2602 and the roster changes of the GM
+ * functions (0dfe:21e0 and what it calls). The state is in DS like the original's: */
+#define DS_RTEAM    0x9a70  /* [2] team in roster window s, 0xff = none */
+#define DS_NSEL     0x9a72  /* [2] players picked in window s (2a94, max 5) */
+#define DS_PICKING  0x9a74  /* 285e running: the cursor row is shown */
+#define DS_RSIDE    0x9a7e  /* word: current roster window */
+#define DS_SEL      0x93a8  /* [2][5] picked rows */
+#define DS_RPTR     0xa642  /* [2] word: roster of window s (ce6a) */
+#define DS_RCUR     0xba5a  /* [2] cursor row */
+#define DS_RREDRAW  0xbabc  /* [2] 2416 must rebuild window s */
+#define DS_CARD     0xa8af  /* player card on ('C' in 285e) */
+#define DS_LINESM   0xa8b2  /* lines mode (Modify Lines) */
+#define DS_LINE     0xb321  /* cursor line in lines mode */
+#define DS_LINEMOVE 0xbad0  /* Left/Right move the line */
+#define DS_PICKED   0xae00  /* row picked by 285e */
+#define DS_EDITPICK 0xbab1  /* 285e input flags 2 instead of 0x12 */
 
-static int roster_side(int team) { return team != RB(DS_GM_TEAM); }  /* 2484 (DS:599a = 0) */
+static unsigned rside(void) { return RW(DS_RSIDE) ? 1u : 0u; }
+static unsigned rptr(unsigned s) { return RW(DS_RPTR + 2 * s); }
+static unsigned sel_at(unsigned s, int k) { return DS_SEL + 5 * s + (unsigned)k; }
+static int rwin(unsigned s) { return s ? W_ROSTER1 : W_ROSTER0; }
 
-static void roster_open(int team) {        /* 2416 / 2484 */
-  int side = roster_side(team);
-  s_rteam[side] = team;
-  s_rptr[side] = f_0000_ce6a((int8_t)team);
-  win_open(side ? W_ROSTER1 : W_ROSTER0);
+/* 0dfe:2484 (re)build the roster window of `team` (its side: 0 = the managed team) */
+static void f_0dfe_2484(int team) {
+  WW(0xad28, 0xd);                                   /* 6 on CGA */
+  unsigned side;
+  if (RB(0x599a)) side = (uint8_t)team == RB(0x08f8) ? 0 : 1;
+  else side = (uint8_t)team == RB(DS_GM_TEAM) ? 0 : 1;
+  WW(DS_RSIDE, side);
+  win_open(rwin(side));
+  WB(DS_RTEAM + side, team);
+  WW(DS_RPTR + 2 * side, f_0000_ce6a((int8_t)team));
+  WB(DS_RREDRAW + side, 0);
 }
-static void roster_close(int side) {       /* 2602 */
-  win_close(side ? W_ROSTER1 : W_ROSTER0);
-  s_rteam[side] = -1;
+
+/* 0dfe:2416 make the window of `team` current; rebuilt when new, closed or marked */
+static void f_0dfe_2416(int team) {
+  uint8_t t = (uint8_t)team;
+  unsigned side = 0;
+  bool fresh = false;
+  WW(DS_RSIDE, 0);
+  if (t == RB(DS_RTEAM)) side = 0;
+  else if (t == RB(DS_RTEAM + 1)) side = 1;
+  else fresh = true;
+  WW(DS_RSIDE, side);
+  if (fresh || RB(DS_RREDRAW + side) || !win_is_open(rwin(side))) f_0dfe_2484(team);
 }
 
+/* 0dfe:2602 close the roster window of side s */
+static void f_0dfe_2602(unsigned side) {
+  if (!win_is_open(rwin(side))) return;
+  win_close(rwin(side));
+  WB(DS_RTEAM + side, 0xff);
+  WB(DS_RREDRAW + side, 1);
+}
+
+/* 0dfe:2a60 unpick the players of the current window */
+static void f_0dfe_2a60(void) {
+  unsigned s = rside();
+  while (RB(DS_NSEL + s)) WB(DS_NSEL + s, RB(DS_NSEL + s) - 1);
+}
+
+/* 0dfe:2ba0 sort the picked rows of the current window (bubble sort, signed) */
+static void f_0dfe_2ba0(void) {
+  unsigned s = rside();
+  int n = RSB(DS_NSEL + s) - 1;
+  bool swapped;
+  do {
+    swapped = false;
+    for (int k = 0; k < n; k++) {
+      if (RSB(sel_at(s, k)) > RSB(sel_at(s, k + 1))) {
+        uint8_t t = RB(sel_at(s, k));
+        WB(sel_at(s, k), RB(sel_at(s, k + 1)));
+        WB(sel_at(s, k + 1), t);
+        swapped = true;
+      }
+    }
+  } while (swapped);
+}
+
+/* 0dfe:23e0 roster size into the team record (+0x28; minor team: +0x29 of team - 20) */
+static void f_0dfe_23e0(unsigned r) {
+  int t = RSB(r + 1);
+  if (t >= 0x14) WB((unsigned)(0xa91f + 0x41 * t) & 0xffff, RB(r));   /* team 0x28: DS:b347 (sic) */
+  else WB((unsigned)(0xae32 + 0x41 * t) & 0xffff, RB(r));
+}
+
+static void ds_copy(unsigned dst, unsigned src, unsigned n) {      /* 1c26:1c82 memcpy */
+  for (unsigned i = 0; i < n; i++) g_ds[(dst + i) & 0xffff] = g_ds[(src + i) & 0xffff];
+}
+
+/* 0dfe:233c remove player idx from roster r; the team's lines follow (a removed player's
+ * slot gets the new count, i.e. an invalid index 1378 replaces) */
+static void f_0dfe_233c(unsigned r, int idx) {
+  uint8_t n = RB(r);
+  if ((uint8_t)idx >= n) return;
+  unsigned len = (unsigned)((n - (int8_t)idx) * 0x16 - 0x16) & 0xffff;
+  if (len) ds_copy(prec(r, (int8_t)idx), prec(r, (int8_t)idx) + 0x16, len);
+  WB(r, n - 1);
+  WB(r + 2, 1);
+  f_0dfe_23e0(r);
+  if (RSB(r + 1) >= 0x14) return;
+  unsigned si = (unsigned)(0xae1c + 0x41 * RSB(r + 1)) & 0xffff;
+  uint8_t nn = RB(r);
+  for (unsigned k = 0; k < 0x12; k++) {
+    uint8_t v = RB(si + k);
+    if (v == (uint8_t)idx) WB(si + k, nn);
+    else if (v > (uint8_t)idx) WB(si + k, v - 1);
+  }
+}
+
+/* 0dfe:22ec append a player record to roster r (not when it has 20) */
+static int f_0dfe_22ec(unsigned r, const uint8_t *rec) {
+  if (RB(r) >= 0x14) return 0;
+  unsigned p = (r + 3 + 0x16u * RB(r)) & 0xffff;
+  for (unsigned i = 0; i < 0x16; i++) g_ds[(p + i) & 0xffff] = rec[i];
+  WB(r, RB(r) + 1);
+  WB(r + 2, 1);
+  f_0dfe_23e0(r);
+  return 1;
+}
+
+/* 0dfe:1378 replace invalid line slots (index >= roster size) of roster r's team: an
+ * unlined player of the slot's position class, (goalie slot: a goalie of another line),
+ * a player of that class not in this line, any player not in this line, else 0. */
+static void f_0dfe_1378(unsigned r) {
+  if (!r) { SDL_Log("league: 1378 without a roster"); return; }   /* 6fba exit(1) */
+  uint8_t team = RB(r + 1);
+  if (team >= 0x14) return;
+  uint8_t n = RB(r);
+  int8_t used[256];                 /* [bp-14] (20 bytes there; slots are < 20 in practice) */
+  memset(used, 0, sizeof used);
+  for (unsigned i = 0; i < n; i++) used[i] = -1;
+  unsigned base = (DS_TEAMS + T_LINES + 0x41u * team) & 0xffff;
+  for (int l = 0; l < 3; l++)
+    for (int s = 0; s < 6; s++) used[RB(base + 6 * l + s)] = (int8_t)l;
+  for (int l = 0; l < 3; l++) {
+    for (int s = 0; s < 6; s++) {
+      unsigned a = base + 6 * l + s;
+      if (RB(a) < n) continue;
+      int cand = -1;
+      if (n) {
+        uint8_t want = RB(0x10e2 + s);
+        for (unsigned c = 0; c < n && cand < 0; c++) {
+          if (RB(0x10e2 + (RW(prec(r, c) + 5) & 0xf)) != want) continue;
+          if (used[c] < 0) cand = (int)c;
+          else if (s == 0 && used[c] != l) cand = (int)c;
+        }
+        for (unsigned c = 0; c < n && cand < 0; c++)
+          if (RB(0x10e2 + (RW(prec(r, c) + 5) & 0xf)) == want && used[c] != l) cand = (int)c;
+      }
+      for (unsigned c = 0; c < n && cand < 0; c++)
+        if (used[c] != l) cand = (int)c;
+      if (cand < 0) cand = 0;
+      WB(a, cand);
+      used[cand] = (int8_t)l;
+      WB(DS_TEAMS_DIRTY, 1);
+    }
+  }
+}
+
+/* 0dfe:21e0 player sidx of team src to team dst: appended (didx < 0) or swapped with
+ * player didx. (A swap marks only the dst roster changed, as in the original.) */
+static int f_0dfe_21e0(int src, int sidx, int dst, int didx) {
+  int8_t s = (int8_t)src, d = (int8_t)dst, si = (int8_t)sidx, di = (int8_t)didx;
+  int res = 0;
+  unsigned rs = f_0000_ce6a(s);
+  unsigned rd = f_0000_ce6a(d);
+  if (s < 0 || d < 0) { SDL_Log("league: 21e0 without a team"); return 0; }   /* 6fba exit(1) */
+  unsigned p = (rs + 3 + (unsigned)(int16_t)(0x16 * si)) & 0xffff;
+  uint8_t tmp[0x16];
+  for (unsigned i = 0; i < 0x16; i++) tmp[i] = g_ds[(p + i) & 0xffff];
+  if (di < 0) {
+    f_0dfe_233c(rs, si);
+    res = f_0dfe_22ec(rd, tmp);
+  } else {
+    unsigned q = (rd + 3 + (unsigned)(int16_t)(0x16 * di)) & 0xffff;
+    ds_copy(p, q, 0x16);
+    for (unsigned i = 0; i < 0x16; i++) g_ds[(q + i) & 0xffff] = tmp[i];
+    WB(rd + 2, 1);
+    res = 1;
+  }
+  f_0dfe_1378(rs);
+  f_0dfe_1378(rd);
+  return res;
+}
+
+/* 0dfe:2e3e more than 12 retired players (roster 0x28): all of them go back to the minor
+ * teams with the fewest players, as new young players */
+static void f_0dfe_2e3e(void) {
+  unsigned r = f_0000_ce6a(0x28);
+  if (RB(r) <= 0xc) return;
+  do {
+    uint8_t dl = 0xff, m = 0x14;
+    for (unsigned c = 0; c < 0x14; c++)
+      if (RB(DS_TEAMS + 0x29 + TEAM_SIZE * c) < dl) { dl = RB(DS_TEAMS + 0x29 + TEAM_SIZE * c); m = (uint8_t)(c + 0x14); }
+    unsigned p = r + 3;
+    WW(p, 0); WB(p + 2, 0); WB(p + 3, 0); WB(p + 4, 0);
+    WB(p + 7, msc_rand() & 3);
+    uint8_t v;
+    do { v = (uint8_t)(msc_rand() & 0x7f); WB(p + 8, v); } while (v > 0x63);
+    WB(p + 0xa, msc_rand());
+    f_0dfe_21e0(0x28, 0, m, -1);
+    r = f_0000_ce6a(0x28);
+  } while (RB(r));
+}
+
+/* 0dfe:3cdc CPU team's answer to a trade offer: accept (3) when the players it gets are
+ * worth more (sum of 1544 ratings) than the ones it gives, else 2 */
+static int f_0dfe_3cdc(void) {
+  int16_t v = 0;
+  for (unsigned s = 0; s < 2; s++)
+    for (int k = 0; k < RSB(DS_NSEL + s); k++) {
+      uint8_t x = f_0dfe_1544(rptr(s), RB(sel_at(s, k)), 0, 0, -1);
+      v = (int16_t)(s ? v - x : v + x);
+    }
+  return v > 0 ? 3 : 2;
+}
+
+/* 0dfe:2484 / 2632 drawing (every frame here) */
 static void draw_roster(int side) {
-  const int ad28 = 0xd;
-  int team = s_rteam[side];
-  unsigned r = s_rptr[side];
-  ui_window(side ? 0xa0 : 0, 0x18, 0xa0, 0xb0, ad28, 3, false);
+  int fill = RB(0xad28);
+  int team = RSB(DS_RTEAM + side);
+  unsigned r = rptr((unsigned)side);
+  ui_window(side ? 0xa0 : 0, 0x18, 0xa0, 0xb0, fill, 3, false);
   w_select(side ? 0xa0 : 0, 0x18, 0xa0);
-  t_color(3, ad28);
+  t_color(3, fill);
   w_cursor(0x60, 0);
-  t_puts(dstr(0x4514));                    /* a8b2 = 0: goals / assists columns */
+  t_puts(dstr(RB(DS_LINESM) ? 0x450c : 0x4514));   /* "L 1 2 3" / "   G  A" */
   w_cursor(8, 0);
   if (team < 0x14) {
-    unsigned t = team_rec(team);
+    unsigned t = (unsigned)(DS_TEAMS + TEAM_SIZE * team) & 0xffff;
     t_puts(dstr(t + T_NAME));
     if (RB(t + T_GM)) {
       w_cursor(-2, 0xa8);
@@ -1110,19 +1312,36 @@ static void draw_roster(int side) {
       t_puts_c(buf);
     }
   } else {
-    t_puts(dstr(0x4524));
+    t_puts(dstr(0x4524));                          /* MINOR TEAM */
   }
-  if (!r) return;
+  /* the screen keeps the rows as last drawn; a cache slot reused since has another team */
+  if (!r || RB(r + 1) != (uint8_t)team) return;
   for (int i = 0; i < 0x14; i++) {
     w_cursor(8, i * 8 + 8);
-    if (RB(r) <= i) { t_color(3, ad28); t_puts(dstr(0x454c)); continue; }
-    int bg = ad28;
-    if (s_picking && side == roster_side(s_player_team) && s_rcur[side] == i) bg = 0; /* 9a74, side 9a7e */
+    if (RB(r) <= i) { t_color(3, fill); t_puts(dstr(0x454c)); continue; }
+    int bg = fill;
+    if (RB(DS_PICKING) && rside() == (unsigned)side && RB(DS_RCUR + side) == i) bg = 0;
+    for (int k = 0; k < RSB(DS_NSEL + side); k++)
+      if (RB(sel_at((unsigned)side, k)) == i) bg = bg == 0 ? 0x0a : 2;
     unsigned p = prec(r, i);
     char buf[48];
     char pos = (char)RB(0x1362 + (RW(p + 5) & 0xf));
-    if (RB(p + 5) & 0xf) snprintf(buf, sizeof buf, "%c %-10s%3d%3d", pos, dstr(p + 0xb), RB(p + 2), RB(p + 3));
-    else snprintf(buf, sizeof buf, "%c %-10s      ", pos, dstr(p + 0xb));
+    if (RB(DS_LINESM)) {                           /* name, then the slot in lines 1-3 */
+      t_color(3, fill);
+      snprintf(buf, sizeof buf, dstr(0x4560), pos, dstr(p + 0xb));
+      t_puts(buf);
+      unsigned si = (unsigned)(DS_TEAMS + T_LINES + TEAM_SIZE * team) & 0xffff;
+      for (int l = 0; l < 3; l++, si += 6) {
+        int cl = 6;
+        for (int k = 0; k < 6; k++)
+          if (RB(si + (unsigned)k) == i) cl = k;
+        t_color(3, l == RSB(DS_LINE) ? bg : fill);
+        t_puts(dstr(RW(0x136a + 2u * (unsigned)cl)));
+      }
+      continue;
+    }
+    if (RB(p + 5) & 0xf) snprintf(buf, sizeof buf, dstr(0x456a), pos, dstr(p + 0xb), RB(p + 2), RB(p + 3));
+    else snprintf(buf, sizeof buf, dstr(0x457a), pos, dstr(p + 0xb));
     t_color(3, bg);
     t_puts(buf);
   }
@@ -1259,8 +1478,8 @@ static Menu s_edit_menu;
 typedef enum {
   M_MENU, M_SEASON, M_SIM, M_SIM_WAIT, M_SIM_END, M_TOURN_WAIT,
   M_STAND_TOURN, M_STAND_SCORE, M_STAND_TABLE, M_RESET1, M_RESET2,
-  M_GM_PICK, M_GM_BUY, M_ENTRY, M_GM_MENU, M_GM_EDIT, M_GM_SELL, M_GM_PLAYER, M_NOTICE,
-  M_EVENT,
+  M_GM_PICK, M_GM_BUY, M_ENTRY, M_GM_MENU, M_GM_EDIT, M_GM_SELL, M_NOTICE, M_PLAYBOOK,
+  M_EVENT, M_PICK, M_MSG, M_SUB, M_TPICK, M_TIMED,
 } Mode;
 
 enum { ENTRY_BUY, ENTRY_TEAM, ENTRY_GM, ENTRY_PLAYER };
@@ -1380,39 +1599,472 @@ static void entry_begin(int kind, unsigned prompt, const char *init, int max) {
   if ((int)strlen(s_entry_buf) > max - 1) s_entry_buf[max - 1] = 0;
   s_mode = M_ENTRY;
 }
-static void gm_menu_loop(void) {   /* 3018 loop top */
-  roster_open(RB(DS_GM_TEAM));
+static void gm_menu_loop(void) {   /* 3018 loop top (3023) */
+  f_0dfe_2416(RB(DS_GM_TEAM));
   build_gm_menu();
   s_mode = M_GM_MENU;
   s_idle = 0;
 }
 static void gm_menu_begin(void) {  /* 2f52.. */
   win_close(W_TABLE);
+  WB(DS_NSEL, 0);                  /* 2f55 */
+  WB(DS_LINESM, 0);                /* 3018 */
   gm_menu_loop();
 }
-static void gm_menu_exit(void) {
-  roster_close(1);
-  roster_close(0);
+static void gm_menu_exit(void) {   /* 30d4 */
+  f_0dfe_2602(1);
+  f_0dfe_2602(0);
   league_loop();
 }
+/* 3018 3090: what a GM function returned; 2 = back to the GM menu, else (timeout) out */
+static void gm_result(int code) {
+  if (code == 2) gm_menu_loop();
+  else gm_menu_exit();
+}
 static void edit_loop(void) {      /* 3272 loop top */
-  roster_open(RB(DS_GM_TEAM));
+  f_0dfe_2416(RB(DS_GM_TEAM));
   s_mode = M_GM_EDIT;
   s_idle = 0;
 }
+
+/* --- generic waits of the GM functions --------------------------------------------------- */
+typedef void (*Cont)(int code);
+static Cont         s_pick_cont, s_sel_cont, s_msg_cont, s_sub_cont, s_timed_cont, s_notice_cont;
+static Menu        *s_subp;
+static const char  *s_sub_title;
+static char         s_title_buf[48];
+static const char  *s_msg;
+static int          s_msg_x, s_msg_y;
+static const char  *s_box;                  /* a prompt_box (a760) left open meanwhile */
+static int          s_box_x, s_box_y;
+static unsigned     s_timed;
+static Menu         s_move_menu, s_trade_menu, s_att_menu, s_coach_menu;
+
+static void box_open(int x, int y, unsigned text) { s_box = dstr(text); s_box_x = x; s_box_y = y; }
+static void box_close(void) { s_box = NULL; }
+
+/* 0dfe:a6f6 a box until any key (a6dc: at (0xa0, 0x64)) */
+static void msg_begin(int x, int y, unsigned text, Cont c) {
+  s_msg = dstr(text); s_msg_x = x; s_msg_y = y;
+  s_msg_cont = c;
+  s_mode = M_MSG;
+  s_idle = 0;
+}
+/* 7d70 + 7fce + 7eea */
+static void sub_begin(Menu *m, const char *title, Cont c) {
+  s_subp = m; s_sub_title = title; s_sub_cont = c;
+  s_mode = M_SUB;
+  s_idle = 0;
+}
+
+/* 0dfe:2a12 cursor to (row, line) (rows are redrawn every frame) */
+static void f_0dfe_2a12(int row, int line) {
+  WB(DS_LINE, line);
+  WB(DS_RCUR + rside(), row);
+}
+
+/* 0dfe:285e roster cursor in the current window: Up/Down (and Left/Right outside lines
+ * mode) move the row, Left/Right the line when DS:bad0, C the player card; Enter/Space
+ * put the row in DS:ae00. The continuation gets the input code. */
+static void pick_begin(Cont c) {
+  unsigned s = rside();
+  uint8_t n = RB(rptr(s));
+  WB(DS_PICKING, 1);
+  if (RSB(DS_RCUR + s) < 0 || RB(DS_RCUR + s) >= n) WB(DS_RCUR + s, 0);
+  f_0dfe_2a12(RSB(DS_RCUR + s), RSB(DS_LINE));
+  s_pick_cont = c;
+  s_mode = M_PICK;
+  s_idle = 0;
+}
+static void pick_code(int code) {
+  unsigned s = rside();
+  int n = RB(rptr(s));
+  int row = RSB(DS_RCUR + s), line = RSB(DS_LINE);
+  bool done = false;
+  switch (code) {
+  case UI_TIMEOUT: case UI_ESC: done = true; break;
+  case UI_SELECT: case UI_SPACE: WB(DS_PICKED, RB(DS_RCUR + s)); done = true; break;
+  case UI_LEFT: if (!RB(DS_LINESM)) row--; else if (RB(DS_LINEMOVE)) line--; break;
+  case UI_RIGHT: if (!RB(DS_LINESM)) row++; else if (RB(DS_LINEMOVE)) line++; break;
+  case UI_UP: row--; break;
+  case UI_DOWN: row++; break;
+  case 'C': case 'c': WB(DS_CARD, RB(DS_CARD) == 0); break;
+  default: return;
+  }
+  if (row < 0) row = n - 1;
+  if (row >= n) row = 0;             /* (the original loops forever on an empty roster) */
+  if (line < 0) line = 2;
+  if (line >= 3) line = 0;
+  f_0dfe_2a12(row, line);
+  if (!done) return;
+  WB(DS_PICKING, 0);                 /* 2c2a closes the card */
+  WB(DS_EDITPICK, 0);
+  s_pick_cont(code);
+}
+
+/* 0dfe:2a94 pick up to 5 players of the current window with Space (toggles); ends with
+ * any other 285e result, the picks sorted */
+static void sel_pick(int code);
+static void sel_again(int code) { (void)code; pick_begin(sel_pick); }
+static void sel_begin(Cont c) {
+  WB(DS_CARD, 0);
+  s_sel_cont = c;
+  pick_begin(sel_pick);
+}
+static void sel_pick(int code) {
+  unsigned s = rside();
+  if (code == UI_SPACE) {
+    int n = RSB(DS_NSEL + s), cl = -1;
+    for (int k = 0; k < n; k++)
+      if (RB(sel_at(s, k)) == RB(DS_PICKED)) cl = k;
+    if (cl < 0) {
+      if (n >= 5) { msg_begin(0xa0, 0x54, 0x458a, sel_again); return; }   /* "A maximum of five" */
+      WB(sel_at(s, n), RB(DS_PICKED));
+      WB(DS_NSEL + s, n + 1);
+    } else {
+      WB(DS_NSEL + s, n - 1);
+      for (int k = cl; k < n - 1; k++) WB(sel_at(s, k), RB(sel_at(s, k + 1)));
+    }
+    pick_begin(sel_pick);
+    return;
+  }
+  f_0dfe_2ba0();
+  WB(DS_CARD, 0);
+  s_sel_cont(code);
+}
+
+/* 0dfe:37cc would the current window's team keep 14..20 players after losing n? If not, a
+ * box until a key, then `after`; returns true then. */
+static bool f_0dfe_37cc(int n, Cont after) {
+  unsigned s = rside();
+  uint8_t c = (uint8_t)(RB(rptr(s)) - n);
+  unsigned text;
+  if (c < 0xe) text = 0x4898;        /* "This team will become too depleted." */
+  else if (c > 0x14) text = 0x48bc;  /* "This team is too full." */
+  else return false;
+  msg_begin(0xa0 * (int)s + 0x50, 0x32, text, after);
+  return true;
+}
+
+/* --- 342a edit a player's name ------------------------------------------------------------ */
+static void player_picked(int code);
 static void player_loop(void) {    /* 342a 3447.. */
-  s_picking = true;
-  int side = roster_side(s_player_team);
-  unsigned r = s_rptr[side];
-  if (s_rcur[side] < 0 || s_rcur[side] >= (int)RB(r)) s_rcur[side] = 0;
-  s_mode = M_GM_PLAYER;
+  box_open(rside() ? 0x50 : 0xf0, 0x60, 0x484e);   /* "Select player to edit" */
+  f_0dfe_2a60();
+  WB(DS_EDITPICK, 1);
+  pick_begin(player_picked);
 }
 static void player_begin(int team) {
-  s_player_team = team;
-  roster_open(team);
+  WB(DS_CARD, 0);
+  f_0dfe_2416(team);
   player_loop();
 }
-static void notice(const char *text) { s_notice = text; s_mode = M_NOTICE; }
+static void player_picked(int code) {
+  box_close();
+  if (code <= 2) { edit_loop(); return; }
+  entry_begin(ENTRY_PLAYER, 0x4864, dstr(prec(rptr(rside()), RSB(DS_PICKED)) + 0xb), 0xb);
+}
+
+/* --- 353a Retire Players: to the retired players' roster 0x28 ------------------------------- */
+static void retire_select(int code);
+static void retire_picked(int code);
+static void ret2(int code) { (void)code; gm_result(2); }
+static void retire_begin(void) {
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  if (f_0dfe_37cc(1, ret2)) return;
+  f_0dfe_2602(1);
+  retire_select(0);
+}
+static void retire_select(int code) {   /* 3570 */
+  (void)code;
+  box_open(0xf0, 0x64, 0x4878);         /* "Select players to retire" */
+  sel_begin(retire_picked);
+}
+static void retire_picked(int code) {
+  box_close();
+  if (code > 2 && RB(DS_NSEL + rside())) {
+    if (f_0dfe_37cc(RSB(DS_NSEL + rside()), retire_select)) return;
+    for (int i = RSB(DS_NSEL + rside()) - 1; i >= 0; i--) {
+      f_0dfe_21e0(RSB(DS_GM_TEAM), RSB(sel_at(rside(), i)), 0x28, -1);
+      f_0dfe_2e3e();
+    }
+    WB(DS_RREDRAW, 1);
+    WB(DS_NSEL + rside(), 0);
+    code = 2;
+  }
+  if (code == 3) code = 2;
+  f_0dfe_2a60();
+  gm_result(code);
+}
+
+/* --- 362e Move Players between the team and its minor team (36d2) ------------------------ */
+static int s_mv_from, s_mv_to;
+static void move_key(int r);
+static void mv_top(int code);
+static void move_menu(void) {
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  f_0dfe_2416(RB(DS_GM_TEAM) + 0x14);
+  sub_begin(&s_move_menu, dstr(0x4892), move_key);   /* "Move:" */
+}
+static void mv_back(int code) { (void)code; move_menu(); }
+static void move_key(int r) {
+  int gm = RSB(DS_GM_TEAM);
+  switch (r) {
+  case UI_TIMEOUT: case UI_ESC: gm_result(r); return;   /* (also "Looks OK to me") */
+  case 0x80: s_mv_from = gm; s_mv_to = gm + 0x14; mv_top(0); return;
+  case 0x81: s_mv_from = gm + 0x14; s_mv_to = gm; mv_top(0); return;
+  default: move_menu(); return;
+  }
+}
+static void mv_picked(int code);
+static void mv_top(int code) {          /* 36e9 */
+  (void)code;
+  f_0dfe_2416(s_mv_from);
+  if (f_0dfe_37cc(1, mv_back)) return;
+  sel_begin(mv_picked);
+}
+static void mv_picked(int code) {
+  if (code > 2 && RB(DS_NSEL + rside())) {
+    f_0dfe_2416(s_mv_from);
+    int n = RSB(DS_NSEL + rside());
+    if (f_0dfe_37cc(n, mv_top)) return;
+    f_0dfe_2416(s_mv_to);
+    if (f_0dfe_37cc(-n, mv_top)) return;
+    f_0dfe_2416(s_mv_from);
+    for (int i = RSB(DS_NSEL + rside()) - 1; i >= 0; i--)
+      f_0dfe_21e0(s_mv_from, RSB(sel_at(rside(), i)), s_mv_to, -1);
+    WB(DS_RREDRAW, 1);
+    WB(DS_RREDRAW + 1, 1);
+    WB(DS_NSEL, 0);
+    WB(DS_NSEL + 1, 0);
+  }
+  f_0dfe_2a60();
+  move_menu();
+}
+
+/* --- 3820 Make Trade Offer -------------------------------------------------------------- */
+static void trade_key(int r);
+static void trade_pick_team(void);
+static void recv_begin(void);
+static void att_begin(void);
+static void offer_answer(int r);
+static int  s_offer;
+
+static void trade_menu(void) {          /* 3839 */
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  sub_begin(&s_trade_menu, dstr(0x48d4), trade_key);   /* "Trade:" */
+}
+static void trade_begin(void) {
+  if (RSB(DS_RTEAM + 1) >= 0x14) f_0dfe_2602(1);
+  menu_open(&s_trade_menu, 0x1428);
+  trade_menu();
+}
+static void trade_back(int code) { (void)code; trade_menu(); }
+static void trade_exit(int code) {      /* 3895 */
+  f_0dfe_2602(1);
+  WB(DS_NSEL + 1, 0);
+  gm_result(code);
+}
+static void send_picked(int code) { (void)code; box_close(); trade_menu(); }
+
+/* 0dfe:3b1e Offer trade */
+static void f_0dfe_3b1e(void) {
+  if (!win_is_open(W_ROSTER0) || !win_is_open(W_ROSTER1) || !RB(DS_NSEL) || !RB(DS_NSEL + 1)) {
+    msg_begin(0xa0, 0x64, 0x496c, trade_back);   /* "You must select players to send and receive" */
+    return;
+  }
+  int d = (int8_t)(RB(DS_NSEL) - RB(DS_NSEL + 1));
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  if (f_0dfe_37cc(d, trade_back)) return;
+  f_0dfe_2416(RSB(DS_RTEAM + 1));
+  if (f_0dfe_37cc(-d, trade_back)) return;
+  if (RB(team_rec_s(RB(DS_RTEAM + 1)) + T_GM)) att_begin();   /* the other team has a GM: 38de */
+  else offer_answer(f_0dfe_3cdc());
+}
+
+static void trade_key(int r) {
+  switch (r) {
+  case UI_TIMEOUT: case UI_ESC: trade_exit(r); return;
+  case 0x80: box_open(0xa0, 0xc, 0x491a); sel_begin(send_picked); return;   /* 39d2 */
+  case 0x81:                                                                  /* 3a02 */
+    if (win_is_open(W_ROSTER1) && RSB(DS_RTEAM + 1) < 0x14) recv_begin();
+    else trade_pick_team();
+    return;
+  case 0x82: f_0dfe_3b1e(); return;
+  default: trade_menu(); return;
+  }
+}
+
+static void trade_pick_team(void) {     /* 3a19 */
+  f_0dfe_2602(0);
+  f_0dfe_2602(1);
+  WB(DS_NSEL + 1, 0);
+  table_open(false, true);              /* 0e76(0, 1) */
+  for (int i = 0; i < 0x14; i++)
+    if (RB(DS_TABLE_ORDER + i) == RB(DS_GM_TEAM)) WW(DS_SELECTED, i);
+  box_open(0xa0, 0x20, 0x4932);         /* "Select a team to trade with:" */
+  if (RSW(DS_CURSOR) < 0) WW(DS_CURSOR, 0);   /* 1174 */
+  s_mode = M_TPICK;
+  s_idle = 0;
+}
+static void tp_picked(int code) {       /* after 1174 */
+  uint8_t t = RB(DS_TABLE_ORDER + RSW(DS_SELECTED));
+  if (code > 2 && t == RB(DS_GM_TEAM)) { s_mode = M_TPICK; s_idle = 0; return; }
+  box_close();
+  win_close(W_TABLE);                   /* 115a */
+  if (code <= 2) { trade_menu(); return; }
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  f_0dfe_2416((int8_t)t);
+  recv_begin();
+}
+static void recv_picked(int code) {
+  box_close();
+  if (code == 2 || RB(DS_NSEL + 1) == 0) { trade_pick_team(); return; }
+  trade_menu();
+}
+static void recv_begin(void) {          /* 3ad1 */
+  f_0dfe_2416(RSB(DS_RTEAM + 1));
+  box_open(0xa0, 0xc, 0x4950);          /* "Select players to receive:" */
+  sel_begin(recv_picked);
+}
+
+/* 3b1e 3bb3..: the answer (3 accepted) */
+static void offer_done(int code) {
+  (void)code;
+  box_close();
+  if (s_offer != 3) { trade_menu(); return; }
+  WB(DS_RREDRAW, 1);
+  WB(DS_RREDRAW + 1, 1);
+  WB(DS_NSEL, 0);
+  WB(DS_NSEL + 1, 0);
+  trade_exit(2);
+}
+static void offer_answer(int r) {
+  s_offer = r;
+  if (r == 3) {
+    box_open(0xa0, 0x10, 0x4998);       /* "*** Trade Accepted! ***" */
+    int n0 = RSB(DS_NSEL), n1 = RSB(DS_NSEL + 1);
+    int m = n0 <= n1 ? n0 : n1;
+    for (int i = 0; i < m; i++)         /* swaps, then the rest one way */
+      f_0dfe_21e0(RSB(DS_RTEAM), RSB(sel_at(0, i)), RSB(DS_RTEAM + 1), RSB(sel_at(1, i)));
+    if (n0 > n1)
+      for (int i = n0 - 1; i >= m; i--) f_0dfe_21e0(RSB(DS_RTEAM), RSB(sel_at(0, i)), RSB(DS_RTEAM + 1), -1);
+    else
+      for (int i = n1 - 1; i >= m; i--) f_0dfe_21e0(RSB(DS_RTEAM + 1), RSB(sel_at(1, i)), RSB(DS_RTEAM), -1);
+  } else {
+    box_open(0xa0, 0x10, 0x49b0);       /* "*** Trade Declined ***" */
+  }
+  s_timed = 0x5a;                       /* 0000:caac(0x5a) */
+  s_timed_cont = offer_done;
+  s_mode = M_TIMED;
+}
+
+/* 0dfe:38de the other team's GM decides */
+static void att_key(int r);
+static void att_menu(void) {
+  snprintf(s_title_buf, sizeof s_title_buf, dstr(0x48dc), dstr(team_rec_s(RB(DS_RTEAM + 1)) + T_GM));
+  sub_begin(&s_att_menu, s_title_buf, att_key);   /* "Attention: %s" */
+}
+static void att_begin(void) {
+  WB(DS_CARD, 0);
+  menu_open(&s_att_menu, 0x1480);
+  att_menu();
+}
+static void att_examined(int code) { (void)code; box_close(); att_menu(); }
+static void att_key(int r) {
+  switch (r) {
+  case UI_TIMEOUT: case UI_ESC: offer_answer(r); return;
+  case 0x80:
+    f_0dfe_2416(RSB(DS_RTEAM));
+    box_open(0xa0, 0xc, 0x48ea);        /* "Examine Players Received" */
+    pick_begin(att_examined);
+    return;
+  case 0x81:
+    f_0dfe_2416(RSB(DS_RTEAM + 1));
+    box_open(0xa0, 0xc, 0x4904);        /* "Examine Players Sent" */
+    pick_begin(att_examined);
+    return;
+  case 0x82: offer_answer(3); return;
+  case 0x83: offer_answer(2); return;
+  default: att_menu(); return;
+  }
+}
+
+/* --- 3d78 Coach Functions: Modify Lines 4798, Playbook 5a8a ------------------------------- */
+static void coach_key(int r);
+static void lines_begin(void);
+static void coach_menu(void) {
+  f_0dfe_2602(1);
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  sub_begin(&s_coach_menu, dstr(0x49c8), coach_key);   /* "Coach" */
+}
+static void coach_key(int r) {
+  switch (r) {
+  case UI_TIMEOUT: case UI_ESC: gm_result(r); return;
+  case 0x80: lines_begin(); return;
+  case 0x81: playbook_open(); s_mode = M_PLAYBOOK; return;          /* 5a8a (match_frame.c), back to coach_menu */
+  default: coach_menu(); return;
+  }
+}
+
+/* 0dfe:4798 Modify Lines of the managed team (as match_frame.c's, on the league roster) */
+static int s_ln_side, s_ln_px, s_ln_pos;
+static void lines_pos_picked(int code);
+static void lines_player_picked(int code);
+static unsigned line_slots(void) {
+  return (unsigned)(DS_TEAMS + T_LINES + TEAM_SIZE * RSB(DS_GM_TEAM) + 6 * RSB(DS_LINE)) & 0xffff;
+}
+static void lines_select(void) {        /* 4910 */
+  WB(DS_NSEL + s_ln_side, 0);
+  f_0dfe_2416(RB(DS_GM_TEAM));
+  s_ln_side = (int)rside();
+  box_open(s_ln_px, 0x64, 0x4a30);      /* "Select a position from one of the three lines." */
+  WB(DS_LINEMOVE, 1);
+  pick_begin(lines_pos_picked);
+}
+static void lines_begin(void) {
+  WB(DS_LINESM, 1);
+  WB(DS_CARD, 0);
+  WB(DS_LINE, 0);
+  s_ln_side = RB(DS_RTEAM) == RB(DS_GM_TEAM) ? 0 : 1;
+  s_ln_px = s_ln_side ? 0x14 : 0xf0;
+  WB(DS_RREDRAW + s_ln_side, 1);
+  lines_select();
+}
+static void lines_pos_picked(int code) {
+  box_close();
+  if (code <= 2) {                      /* 4960: done */
+    WB(DS_NSEL + s_ln_side, 0);
+    WB(DS_LINESM, 0);
+    WB(DS_RREDRAW + s_ln_side, 1);
+    coach_menu();
+    return;
+  }
+  unsigned si = line_slots();
+  int cl = -1;
+  for (int k = 0; k < 6; k++)
+    if (RB(si + (unsigned)k) == RB(DS_PICKED)) cl = k;
+  if (cl < 0) { lines_select(); return; }   /* not in that line */
+  s_ln_pos = cl;
+  WB(sel_at((unsigned)s_ln_side, 0), RB(DS_PICKED));
+  WB(DS_NSEL + s_ln_side, 1);
+  WB(DS_LINEMOVE, 0);
+  box_open(s_ln_px, 0x64, 0x4a6e);      /* "Assign position to which player?" */
+  pick_begin(lines_player_picked);
+}
+static void lines_player_picked(int code) {
+  box_close();
+  uint8_t old = RB(sel_at((unsigned)s_ln_side, 0));
+  if (code > 2 && old != RB(DS_PICKED)) {
+    unsigned si = line_slots();
+    for (unsigned k = 0; k < 6; k++)    /* the new player's old slot in this line gets the old one */
+      if (RB(si + k) == RB(DS_PICKED)) { WB(si + k, old); break; }
+    WB(si + (unsigned)s_ln_pos, RB(DS_PICKED));
+    WB(DS_TEAMS_DIRTY, 1);
+  }
+  f_0dfe_2a60();
+  lines_select();
+}
 
 /* queued screens */
 static void start_events(Mode after) {
@@ -1495,8 +2147,10 @@ void league_enter(const char *data_dir, bool after_match) {
   }
   memset(s_wz, 0, sizeof s_wz);
   s_zc = 0;
-  s_rteam[0] = s_rteam[1] = -1;
-  s_picking = false;
+  WB(DS_RTEAM, 0xff);
+  WB(DS_RTEAM + 1, 0xff);
+  WB(DS_PICKING, 0);
+  s_box = NULL;
   s_result = LEAGUE_RUNNING;
   s_pending = false;
   s_tree = NULL;
@@ -1616,15 +2270,14 @@ static void entry_done(int code) {         /* after 3198 */
       if (s_entry_kind == ENTRY_TEAM) put_str(t + T_NAME, s_entry_buf, 11);
       else put_str(t + T_GM, s_entry_buf, 9);
       WB(DS_TEAMS_DIRTY, 1);
-      roster_close(0);
+      f_0dfe_2602(0);
     }
     edit_loop();
     return;
   case ENTRY_PLAYER:                       /* 342a */
     if (ok && s_entry_buf[0]) {
-      int side = roster_side(s_player_team);
-      unsigned r = s_rptr[side];
-      put_str(prec(r, RB(0xae00)) + 0xb, s_entry_buf, 11);
+      unsigned r = rptr(rside());
+      put_str(prec(r, RSB(DS_PICKED)) + 0xb, s_entry_buf, 11);
       WB(r + 2, 1);
     }
     player_loop();
@@ -1774,12 +2427,13 @@ LeagueResult league_key(int key) {
   case M_GM_MENU: {
     int r = menu_result(&s_menu, key);
     if (!r) break;
+    WW(DS_RSIDE, 0);                       /* 306c */
     switch (r) {
     case UI_TIMEOUT: case UI_ESC: gm_menu_exit(); break;
-    case 0x80: notice("Make Trade Offer\n\nnot ported yet"); break;   /* 3820 */
-    case 0x81: notice("Move Players\n\nnot ported yet"); break;       /* 362e */
-    case 0x82: notice("Retire Players\n\nnot ported yet"); break;     /* 353a */
-    case 0x83: notice("Coach Functions\n\nnot ported yet"); break;    /* 3d78 */
+    case 0x80: trade_begin(); break;                                        /* 3820 */
+    case 0x81: menu_open(&s_move_menu, 0x13d0); move_menu(); break;        /* 362e */
+    case 0x82: retire_begin(); break;                                       /* 353a */
+    case 0x83: menu_open(&s_coach_menu, 0x14d8); coach_menu(); break;      /* 3d78 */
     case 0x84: menu_open(&s_edit_menu, 0x1378); edit_loop(); break;
     case 0x85: s_mode = M_GM_SELL; break;
     default: gm_menu_loop(); break;
@@ -1812,32 +2466,31 @@ LeagueResult league_key(int key) {
       gm_menu_loop();
     }
     break;
-  case M_GM_PLAYER: {                      /* 285e, edit mode (a8b2 = 0, bab1 = 1) */
-    int side = roster_side(s_player_team);
-    unsigned r = s_rptr[side];
-    int n = RB(r);
-    code = ui_key_code(key, 0);
-    int c = s_rcur[side];
-    bool end = false;
-    switch (code) {
-    case UI_TIMEOUT: case UI_ESC: end = true; break;
-    case UI_SELECT: case UI_SPACE: WB(0xae00, c); end = true; break;
-    case UI_UP: case UI_LEFT: c--; break;
-    case UI_DOWN: case UI_RIGHT: c++; break;
-    case 'C': case 'c': break;             /* player card (2a12/2c70): not ported */
-    default: break;
-    }
-    if (c < 0) c = n - 1;
-    if (c >= n) c = 0;
-    s_rcur[side] = c;
-    if (!end) break;
-    s_picking = false;
-    if (code == UI_TIMEOUT || code == UI_ESC) { edit_loop(); break; }
-    entry_begin(ENTRY_PLAYER, 0x4864, dstr(prec(r, RB(0xae00)) + 0xb), 0xb);
+  case M_PICK:
+    pick_code(ui_key_code(key, 0));
+    break;
+  case M_MSG:
+    code = ui_key_code(key, 8);
+    if (code != UI_NONE) s_msg_cont(code);
+    break;
+  case M_SUB: {
+    int r = menu_result(s_subp, key);
+    if (r) s_sub_cont(r);
     break;
   }
+  case M_TPICK:
+    code = team_picker_key(key);
+    if (code) tp_picked(code);
+    break;
+  case M_TIMED:                            /* 0000:caac: keys wait in the BIOS buffer */
+    break;
   case M_NOTICE:
-    if (ui_key_code(key, 0) != UI_NONE) gm_menu_loop();
+    code = ui_key_code(key, 0);
+    if (code != UI_NONE) s_notice_cont(code);
+    break;
+  case M_PLAYBOOK:
+    playbook_key(key);
+    if (!playbook_active()) coach_menu();
     break;
   case M_EVENT:
     event_key(key);
@@ -1850,6 +2503,11 @@ LeagueResult league_key(int key) {
 
 LeagueResult league_tick(void) {
   s_idle++;
+  if (s_mode == M_PLAYBOOK) {
+    playbook_tick();
+    if (!playbook_active()) coach_menu();
+    return LEAGUE_RUNNING;
+  }
   switch (s_mode) {
   case M_MENU: case M_SEASON: case M_GM_MENU: case M_GM_EDIT:
     if (bios_ticks(s_idle) < 0x1554) break;   /* menu_run timeout (DS:5cac): result 1 */
@@ -1861,6 +2519,18 @@ LeagueResult league_tick(void) {
     }
     if (s_mode == M_SEASON) { WB(0x0921, RB(0x08ef)); league_loop(); }
     else gm_menu_exit();
+    break;
+  case M_PICK: case M_MSG: case M_SUB: case M_TPICK:   /* input_get timeout (DS:5cac) */
+    if (bios_ticks(s_idle) < 0x1554) break;
+    s_idle = 0;
+    if (s_mode == M_PICK) pick_code(UI_TIMEOUT);
+    else if (s_mode == M_MSG) s_msg_cont(UI_TIMEOUT);
+    else if (s_mode == M_SUB) s_sub_cont(UI_TIMEOUT);
+    else tp_picked(UI_TIMEOUT);
+    break;
+  case M_TIMED:
+    if (s_timed && --s_timed) break;
+    s_timed_cont(0);
     break;
   case M_SIM:
     sim_iter();
@@ -1889,6 +2559,8 @@ void league_draw(void) {
     return;
   }
   draw_windows();
+  if (s_box) ui_prompt(s_box_x, s_box_y, s_box);           /* a prompt_box left open */
+  if (RB(DS_PICKING) && RB(DS_CARD)) f_0dfe_2c70_draw();    /* 2a12 -> 2c70 player card */
   switch (s_mode) {
   case M_EVENT: if (s_ev_phase == 4) press_return(); break;
   case M_MENU: menu_draw(&s_menu, dstr(0x4b22)); break;
@@ -1909,10 +2581,10 @@ void league_draw(void) {
   case M_GM_SELL: ui_prompt(160, 100, dstr(0x4806)); break;
   case M_GM_MENU: menu_draw(&s_menu, dstr(0x4802)); break;
   case M_GM_EDIT: menu_draw(&s_edit_menu, dstr(0x481e)); break;
-  case M_GM_PLAYER:
-    ui_prompt(roster_side(s_player_team) == 0 ? 0xf0 : 0x50, 0x60, dstr(0x484e));
-    break;
+  case M_MSG: ui_prompt(s_msg_x, s_msg_y, s_msg); break;
+  case M_SUB: menu_draw(s_subp, s_sub_title); break;
   case M_NOTICE: ui_prompt(160, 100, s_notice); break;
+  case M_PLAYBOOK: playbook_draw(); break;
   case M_ENTRY: {                          /* 3198 */
     ui_window(0x30, 0x44, 0xc8, 0x40, 0, 3, true);
     t_color(3, 0);

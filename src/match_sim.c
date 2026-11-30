@@ -230,6 +230,17 @@ static void f_0000_d0bc(unsigned slot, int team) {
   WB(slot + 2, 0);
 }
 
+/* 0000:d15e forget the cached rosters (init c792 and state_match's exit 02d8). Without it
+ * DS:aa8e is 0 = league 0 and both empty slots claim team 0, so ce6a would hand team 0
+ * (Vancouver) an empty roster: no players' names or numbers ("GOAL: #0:"). */
+void match_sim_rosters_forget(void) {
+  WB(0xaa8e, 0xff);
+  WB(0xaa8f, 0xff);
+  WB(ROSTER_SLOTS + 2, 0);
+  WB(ROSTER_SLOTS + ROSTER_SIZE + 2, 0);
+  WW(0x9640, 0);
+}
+
 /* 0dfe:1544 player rating: roster, player idx, a = penalise players already in
  * a line, c = subtract fatigue, e = position code (DS:10e2[slot]) or < 0. */
 static uint8_t f_0dfe_1544(unsigned roster, unsigned idx, int a, int c, int8_t e) {

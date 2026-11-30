@@ -22,11 +22,10 @@
  * coach menu (state_match 005d, match_frame_pregame); the team roster window
  * 0dfe:2416/2484/2632/2602 with the player card 2c70; the roster cursor 0dfe:285e and
  * Modify Lines 0dfe:4798. Ctrl+Enter (coach menu, Game Options) opens Adjust Joystick
- * 0dfe:7a20 from joystick.c.
+ * 0dfe:7a20 from joystick.c. The Playbook 0dfe:5a8a with its play editor 6146 is at the end
+ * (playbook_*, also for League Play's Coach Functions).
  *
- * Not ported (TODO, shown as "not ported yet" boxes where the original opens them):
- * Playbook 0dfe:5a8a (play diagrams drawn with the
- * SCRIPT bank, the play editor 6146), music other than COACH.MUS/VICTORY.MUS, the league
+ * Not ported (TODO): music other than COACH.MUS/VICTORY.MUS, the league
  * end of the match (733a, 0dfe:5614, 3fb8, stats saving), and the manual-quiz checksum that
  * 192e/1d34 fold into DS:a964 (the port keeps the value match_sim_setup sets). */
 #include "match.h"
@@ -38,6 +37,7 @@
 #include "font.h"
 #include "joystick.h"
 #include "ui.h"
+#include "team_colors.h"
 #include "video.h"
 
 #define RB(o)    ds_u8(o)
@@ -279,18 +279,18 @@ typedef enum {
   M_SUB,            /* 56a0 Coach <team> */
   M_SUB_MSG,        /* 56a0 time-out messages */
   M_SUB_CONFIRM,    /* 56a0 time-out Y/N */
-  M_NOTICE,         /* stand-in for a screen that is not ported */
   M_END_SUMMARY,    /* 1d22 after the game */
   M_OPTIONS,        /* 1a44 Game Options */
   M_LINES,          /* 4798 Modify Lines (roster cursor 285e) */
   M_JOYSTICK,       /* 7a20 Adjust Joystick (joystick.c) */
+  M_PLAYBOOK,       /* 5a8a Playbook (playbook_*) */
 } Mode;
 
 typedef enum { THEN_COACH_TOP, THEN_COACH_MENU, THEN_SUB, THEN_OPTIONS } Then;
 enum { COACH_SPACE, COACH_PERIOD, COACH_PREGAME };
 
 static Mode     s_mode;
-static Then     s_then;              /* where M_NOTICE / M_SUMMARY return to */
+static Then     s_then;              /* where M_SUMMARY / M_JOYSTICK return to */
 static int      s_reason;
 static uint8_t  s_saved_sim;         /* DS:0042 saved by the pause/abort prompts */
 static int      s_wait, s_pending_key;
@@ -320,7 +320,6 @@ bool match_frame_song(const char **name, bool *loop) {
 
 bool match_frame_busy(void) { return s_mode != M_NONE; }
 
-static void notice(const char *text, Then then) { s_msg = text; s_then = then; s_mode = M_NOTICE; }
 
 /* 0dfe:7a20 Adjust Joystick (joystick.c), then back to `then` */
 static void adjust_joystick(Then then) {
@@ -778,10 +777,11 @@ static void sub_key(int key) {
   if (r == 0x20 || r == 1 || r == 2) { sub_exit(); return; }
   switch (r) {
   case 0x80: lines_begin(); return;                                        /* 0dfe:4798 */
-  case 0x81:                                                               /* 0dfe:5a8a: TODO */
+  case 0x81:                                                               /* 0dfe:5a8a */
     f_0dfe_2602(0);
     f_0dfe_2602(1);
-    notice("Playbook\n\nnot ported yet", THEN_SUB);
+    playbook_open();
+    s_mode = M_PLAYBOOK;
     return;
   case 0x82: sub_timeout(); return;
   default: sub_show(); return;
@@ -928,7 +928,11 @@ void match_frame_key(int key) {
     joystick_adjust_key(key);
     if (!joystick_adjust_active()) then(s_then);
     break;
-  case M_SUMMARY:                                /* 5680: " Press RETURN... ", input_get(0) */
+  case M_PLAYBOOK:
+    playbook_key(key);
+    if (!playbook_active()) sub_show();          /* back in the 56a0 loop */
+    break;
+  case M_SUMMARY:                               /* 5680: " Press RETURN... ", input_get(0) */
     if (ui_key_code(key, 0) != UI_NONE) then(s_then);
     break;
   case M_SUB: sub_key(key); break;
@@ -942,9 +946,6 @@ void match_frame_key(int key) {
     sub_show();
     break;
   }
-  case M_NOTICE:
-    if (prompt_code(key) != UI_NONE) then(s_then);
-    break;
   case M_END_SUMMARY:
     if (ui_key_code(key, 0) == UI_NONE) break;
     WW(0x5cac, 0x1554);
@@ -979,6 +980,9 @@ static void match_end(void) {
 static MatchFrameResult hand_back(void) {
   MatchFrameResult r = s_result;
   s_result = MF_RUNNING;
+  /* 02d6: d15e, except after a finished league game (0275..02ce flushes them instead) */
+  if (s_ended && !(RB(0x599b) && !RB(DS_DEMO) && (RB(0xadd8) == 1 || RB(0xadd8) == 2)))
+    match_sim_rosters_forget();
   s_ended = false;
   s_mode = M_NONE;
   s_roster_open[0] = s_roster_open[1] = false;
@@ -997,6 +1001,10 @@ MatchFrameResult match_frame_tick(void) {
   case M_JOYSTICK:
     joystick_adjust_tick();
     if (!joystick_adjust_active()) then(s_then);
+    break;
+  case M_PLAYBOOK:
+    playbook_tick();
+    if (!playbook_active()) sub_show();
     break;
   case M_PAUSE_WAIT:
     if (--s_wait <= 0) {
@@ -1033,6 +1041,20 @@ MatchFrameResult match_frame_tick(void) {
 
 static int s_tx, s_tx0, s_ty;
 static void cursor(int x, int y) { if (x != -1) { s_tx = x; s_tx0 = x; } if (y != -1) s_ty = y; }
+
+/* Port extra (true colour): the box score's name bars (colour DS:08fa[t]) in the team's own
+ * colour, with readable black/white text on them (colour 3). */
+static void team_ink(unsigned t, int col) {
+  if (!g_opt_team_colors) return;
+  uint32_t bg = team_side_color((int)t, 3);
+  vid_override_color((uint8_t)col, bg);
+  vid_override_color(3, team_text_color(bg));
+}
+static void team_ink_off(int col) {
+  if (!g_opt_team_colors) return;
+  vid_override_off((uint8_t)col);
+  vid_override_off(3);
+}
 static void puts8(const char *s) {
   for (; *s; s++) {
     if (*s == '\n') { s_ty += 8; s_tx = s_tx0; continue; }
@@ -1089,6 +1111,7 @@ static void f_0dfe_1d34(bool full) {
     font_set_color(3, FONT_TRANSPARENT);
     cursor(x + 0x50, 0x18);
     puts8(dstr(0x44ba));                         /* "1 2 3  T" */
+    team_ink(t, col);                            /* port extra: team-coloured bars */
     font_set_color(3, col);
     cursor(x, 0x20);
     snprintf(buf, sizeof buf, dstr(RB(0x5918 + t) >= 10 ? 0x44c4 : 0x44cc),
@@ -1105,24 +1128,25 @@ static void f_0dfe_1d34(bool full) {
     }
     snprintf(buf, sizeof buf, dstr(0x44e4), RB(0x5912 + t));
     puts8(buf);
-    if (!full) continue;
+    if (!full) { team_ink_off(col); continue; }
     font_set_color(4, FONT_TRANSPARENT);
     cursor(x, 0x30);
     puts8(dstr(0x44e8));                         /* Goals: */
     font_set_color(3, col);
     f_0dfe_211a(x + 8, 0x599c + 0x14 * t, t);
-    if (s_ty > 0xa8) continue;
+    if (s_ty > 0xa8) { team_ink_off(col); continue; }
     cursor(x, s_ty + 0x10);
     font_set_color(4, FONT_TRANSPARENT);
     puts8(dstr(0x44f0));                         /* Assists: */
     font_set_color(3, col);
     f_0dfe_211a(x + 8, 0x59c4 + 0x14 * t, t);
-    if (s_ty > 0xa8) continue;
+    if (s_ty > 0xa8) { team_ink_off(col); continue; }
     cursor(x, s_ty + 0x10);
     font_set_color(4, FONT_TRANSPARENT);
     puts8(dstr(0x44fa));                         /* Penalties: */
     font_set_color(3, col);
     f_0dfe_211a(x + 8, 0x59ec + 0x14 * t, t);
+    team_ink_off(col);
   }
 }
 
@@ -1201,7 +1225,7 @@ static void f_0dfe_2484_draw(unsigned side) {
 }
 
 /* 0dfe:2c70 the player card of the cursor row, beside the roster window */
-static void f_0dfe_2c70_draw(void) {
+void f_0dfe_2c70_draw(void) {
   unsigned side = RW(0x9a7e);
   unsigned roster = RW(0xa642 + 2 * side);
   int i = RSB(0xba5a + side);
@@ -1266,7 +1290,724 @@ void match_frame_draw(void) {
     ui_prompt(s_ln_px, 0x64, s_ln_prompt);
     if (RB(0x9a74) && RB(0xa8af)) f_0dfe_2c70_draw();
     break;
-  case M_NOTICE: ui_prompt(160, 100, s_msg); break;
   case M_JOYSTICK: joystick_adjust_draw(); break;
+  case M_PLAYBOOK: playbook_draw(); break;
+  }
+}
+
+/* --- Playbook 0dfe:5a8a ------------------------------------------------------------------
+ *
+ *   5a8a  playbook          menu DS:167c "Playbook": Next Page / Use / Edit / Delete / Create
+ *   5b80  load the SCRIPT bank (frames DS:ad42 from the names at DS:16d4) and draw the rink
+ *         diagram ("rink") into a 320 x 96 back buffer, shown at (0x18, 0x22) by 5f48
+ *   5f48 + 65f2  diagram: the rink and the script of the current skater (DS:adbc)
+ *   5ec4/63c6/5fa6/6084/60c0  current play DS:93a2, skater DS:9429 (1..5), the "Play:" window
+ *   5ede next play, 5e64 delete, 5d56 create, 6c7c "Use this Play" (team's 4 play keys),
+ *   5f20 + 6146 the play editor (6440 key + blink 6590/652e, 678a direction / pass target,
+ *   69f6 starting position, 696c name, 6900 help), 6a90 keep in the rink, 6b28/6c0a the
+ *   team's "Current Plays" window, 5d28 save PLAYBOOK.BIN if changed (DS:a979), 5caa free.
+ *
+ * A play (DS:b324 + 0x72 n): name (14) at +0, skaters 1..5 x 0x14 from +0x0e = { x, y,
+ * script[16] }; a script byte is a command << 4 | argument: 1x move in direction x (8ths of
+ * a turn), 2x pass to slot x, 30 slap shot, 40 backwards, 0 = end. Plays 0..3 are read-only.
+ * The original blocks in input_get / menu_run; here each wait is a phase fed with keys. */
+
+#include "assets.h"
+
+static SpriteBank    s_pb_bank;              /* SCRIPT bank (DS:8fce) */
+static const Sprite *s_pb_spr[0x13];         /* DS:ad42: rink scea..scse scgl..scld scps scsh swiv scpt */
+static bool          s_pb_loaded, s_pb_failed;
+
+typedef enum {
+  PB_OFF, PB_MENU, PB_MSG, PB_DELETE, PB_ENTRY, PB_REPLACE, PB_EDIT, PB_DIR, PB_START,
+} PbPhase;
+static PbPhase     s_pb;
+static Menu        s_pb_menu;                /* DS:167c */
+static bool        s_pb_menu_ok;
+static uint32_t    s_pb_since;               /* input_get / menu_run timeout start */
+static uint32_t    s_pb_blink_t;             /* DS:bd48 */
+static bool        s_pb_plays_win;           /* DS:9948 "Current Plays" window open */
+static const char *s_pb_help;                /* DS:bd38 help box (68a6), text DS:5b4c */
+static const char *s_pb_msg;
+static char        s_pb_msgbuf[0xb4];
+static void      (*s_pb_after)(void);        /* after the message / delete prompt */
+static void      (*s_pb_entry_done)(int code);
+static char        s_pb_entry[16];           /* 3198 buffer */
+static unsigned    s_pb_entry_prompt;
+static int         s_pb_new;                 /* 5d56: the empty play found */
+static uint8_t     s_pb_cmd;                 /* 6146 [bp-6]: the code being dispatched */
+static uint8_t     s_pb_dir_t;               /* 678a [bp-2]: command (0x10 / 0x20) */
+static int         s_pb_dir_lo, s_pb_dir_hi, s_pb_dir_skip, s_pb_dir_res;
+
+#define PB_PLAY(n)  ((uint16_t)(0xb324 + 0x72 * (unsigned)(n)))
+#define PB_CUR()    RB(0x93a2)
+#define PB_SLOT()   RSB(0x9429)
+#define PB_STEP()   RSB(0xaced)
+#define PB_REC()    RW(0xadbc)
+#define PB_RO()     RB(0xad26)
+
+static void pb_edit_top(void);
+static void pb_edit_dispatch(void);
+static void pb_menu_top(void);
+
+/* 0dfe:af2e sine / af2c cosine (copies of match_ai.c's) */
+static int16_t pb_sin(uint8_t a) {
+  uint8_t al = a & 0x7f;
+  if (a & 0x40) al = (uint8_t)(0x80 - al);
+  al = (uint8_t)(RB(0x2832 + al) >> 1);
+  if (a & 0x80) al = (uint8_t)-al;
+  return (int8_t)al;
+}
+static int16_t pb_cos(uint8_t a) { return pb_sin((uint8_t)(a + 0x40)); }
+
+static unsigned pb_strlen(unsigned o) { unsigned n = 0; while (RB(o + n)) n++; return n; }
+static void pb_strcpy(unsigned dst, const char *s) { do WB(dst++, (uint8_t)*s); while (*s++); }
+
+/* 0dfe:5b80 (the bank part; the back buffer is the diagram drawn every frame) */
+static void f_0dfe_5b80(void) {
+  if (s_pb_loaded || s_pb_failed) return;
+  char path[1100];
+  snprintf(path, sizeof path, "%sSCRIPT.PMS", match_sim_data_dir());
+  if (!bank_load(&s_pb_bank, path)) { s_pb_failed = true; return; }  /* original: asks for the disk */
+  int n = 0;                                    /* 0dfe:a260 on DS:16d4 */
+  for (unsigned si = 0x16d4; RB(si) && n < 0x13;) {
+    if (RB(si) == ' ' || RB(si) == '\r' || RB(si) == '\n') { si++; continue; }
+    char name[5];
+    for (int k = 0; k < 4; k++) name[k] = (char)RB(si + (unsigned)k);
+    name[4] = 0;
+    s_pb_spr[n++] = bank_find(&s_pb_bank, name);
+    si += 4;
+  }
+  s_pb_loaded = true;
+}
+
+/* 0dfe:6a90 keep a script position inside the rink (rounded corners) */
+static void f_0dfe_6a90(int16_t *x, int16_t *y) {
+  int16_t cx = (int16_t)(*x < 0 ? -*x : *x), dx = (int16_t)(*y < 0 ? -*y : *y);
+  if (cx > 0xbc0) cx = 0xbc0;
+  if (dx > 0x500) dx = 0x500;
+  while ((int16_t)((cx - 0x980) + (dx - 0x2c0)) > 0x240) { cx -= 0x20; dx -= 0x20; }
+  *x = *x < 0 ? (int16_t)-cx : cx;
+  *y = *y < 0 ? (int16_t)-dx : dx;
+}
+
+/* 0dfe:63c6 select skater slot (1..5) of the current play */
+static void f_0dfe_63c6(int slot) {
+  if (slot < 1) slot = 1;
+  if (slot > 5) slot = 5;
+  WB(0x9429, slot);
+  WW(0xadbc, (uint16_t)(0xb31e + 0x72 * PB_CUR() + 0x14 * slot));
+  int len = (int)pb_strlen(PB_REC() + 4);
+  if ((int8_t)len < PB_STEP()) WB(0xaced, len);
+  WW(0x9a56, 0x20);
+  WW(0x9a5e, slot * 8);
+  /* bd3a == 0: 5f48 redraws the diagram (here: every frame) */
+}
+
+/* 0dfe:5fa6 the "Play:" window: its rows go through 63c6 for slots 1..5, then back */
+static void f_0dfe_5fa6(void) {
+  int keep = PB_SLOT();
+  for (int s = 1; s < 6; s++) f_0dfe_63c6(s);
+  f_0dfe_63c6(keep);
+}
+
+/* 0dfe:5ec4 */
+static void f_0dfe_5ec4(int n) {
+  WB(0x93a2, n);
+  f_0dfe_63c6(PB_SLOT());
+  f_0dfe_5fa6();
+}
+
+/* 0dfe:5ede next play with a name (or the 16th one tried) */
+static void f_0dfe_5ede(void) {
+  int cnt = 0, cl = PB_CUR();
+  for (;;) {
+    if (++cl >= 0x10) cl = 0;
+    if (RB(PB_PLAY(cl)) != 0) break;
+    if (++cnt >= 0x10) break;
+  }
+  WB(0x93a2, cl);
+  f_0dfe_5ec4(cl);
+}
+
+/* 0dfe:6062 clear play n */
+static void f_0dfe_6062(int n) {
+  memset(&g_ds[PB_PLAY(n)], 0, 0x72);
+  WB(0xa979, 1);
+}
+
+/* 0dfe:5d28 PLAYBOOK.BIN back (84d8: into the existing file) if it changed */
+static void f_0dfe_5d28(void) {
+  if (!RB(0xbaa8) || !RB(0xa979)) return;
+  char path[1100];
+  snprintf(path, sizeof path, "%s%s", match_sim_data_dir(), dstr(0x4eaa));
+  FILE *f = fopen(path, "r+b");
+  if (!f) f = fopen(path, "wb");
+  if (f) {
+    fwrite(&g_ds[0xb324], 1, 0x720, f);
+    fclose(f);
+  }
+  WB(0xa979, 0);
+}
+
+/* --- waits ----------------------------------------------------------------------------- */
+
+static void pb_message(const char *text, void (*after)(void)) {   /* yes_no_dialog a6dc */
+  s_pb_msg = text;
+  s_pb_after = after;
+  s_pb = PB_MSG;
+}
+
+static void pb_entry(unsigned prompt, const char *init, void (*done)(int)) {  /* 3198(.., 0xe) */
+  s_pb_entry_prompt = prompt;
+  snprintf(s_pb_entry, sizeof s_pb_entry, "%s", init);
+  s_pb_entry[0xd] = 0;
+  s_pb_entry_done = done;
+  s_pb = PB_ENTRY;
+}
+
+/* 0dfe:68a6 help box at (0x140, 0xa0) (kept while the text is the same), 68e6 closes it */
+static void f_0dfe_68a6(unsigned text) { s_pb_help = dstr(text); }
+static void f_0dfe_68e6(void) { s_pb_help = NULL; }
+
+/* 0dfe:6440 start: 6590 (blink on: hide the current step, inverse cursor) */
+static void pb_wait(PbPhase ph) {
+  WB(0xab0c, 1);
+  WB(0xa978, 1);
+  s_pb_blink_t = bios_now();
+  s_pb_since = bios_now();
+  s_pb = ph;
+}
+
+/* 6440 body for one input_get(0) code: 0 while it keeps waiting, else the code (letters
+ * M P S B -> 0x10..0x40 when the play can be edited) after 652e (blink off). */
+static int f_0dfe_6440_code(int code) {
+  if (code == UI_NONE) return 0;
+  if (code > 0xf && !PB_RO()) {
+    switch (code) {
+    case 'M': case 'm': code = 0x10; break;
+    case 'P': case 'p': code = 0x20; break;
+    case 'S': case 's': code = 0x30; break;
+    case 'B': case 'b': code = 0x40; break;
+    default: code = 0; break;
+    }
+  }
+  if (code == 0) return 0;
+  WB(0xab0c, 0);                 /* 652e */
+  WB(0xa978, 0);
+  return code;
+}
+
+/* --- 0dfe:6c7c "Use this Play": which of the team's 4 play keys gets it ---------------- */
+
+static void pb_replace_begin(void) {
+  if (RSB(0xab0d) < 0) WB(0xab0d, 0);
+  if (RSB(0xab0d) >= 4) WB(0xab0d, 3);
+  WB(0xab0c, 1);                 /* 6df8 */
+  s_pb_blink_t = bios_now();
+  s_pb_since = bios_now();
+  s_pb = PB_REPLACE;
+}
+
+static void pb_replace_code(int code) {
+  if (code == UI_NONE) return;
+  WB(0xab0c, 0);                 /* 6dc0 */
+  bool done = false;
+  switch (code) {
+  case UI_TIMEOUT: case UI_ESC: done = true; break;
+  case UI_SELECT: case UI_SPACE:
+    WB(0xae2e + 0x41 * RSB(0xbaf4) + RSB(0xab0d), PB_CUR());   /* GTEAMS +0x24.. */
+    WB(0x0e1c, 1);
+    s_pb_plays_win = false;      /* 6c62 */
+    done = true;
+    break;
+  case UI_UP: WB(0xab0d, RSB(0xab0d) - 1); if (RSB(0xab0d) < 0) WB(0xab0d, 3); break;
+  case UI_DOWN: WB(0xab0d, RSB(0xab0d) + 1); if (RSB(0xab0d) >= 4) WB(0xab0d, 0); break;
+  default: break;
+  }
+  if (done) { pb_menu_top(); return; }
+  pb_replace_begin();            /* 6cbe: 6df8 again */
+}
+
+/* --- 0dfe:6146 editor -------------------------------------------------------------------- */
+
+/* 6900 the help text for the cursor */
+static void f_0dfe_6900(void) {
+  unsigned t;
+  if (PB_RO()) t = 0x5048;
+  else if (PB_STEP() >= 0) {
+    unsigned len = pb_strlen(PB_REC() + 4);
+    t = (RB(PB_REC() + 4 + (unsigned)PB_STEP()) != 0 || len >= 0xf) ? 0x507a : 0x50c0;
+  } else t = PB_SLOT() ? 0x5102 : 0x512c;
+  f_0dfe_68a6(t);
+}
+
+static void pb_edit_done(void) {          /* 63bd */
+  f_0dfe_68e6();
+  pb_menu_top();                          /* 5f20 -> 5a8a loop */
+}
+
+/* 6163 loop top */
+static void pb_edit_top(void) {
+  if (PB_SLOT() == 0) WB(0xaced, 0xff);
+  f_0dfe_6900();
+  pb_wait(PB_EDIT);
+}
+
+/* delete the step at i (627e / 62c0 body) */
+static void pb_delete_at(int i) {
+  unsigned s = PB_REC() + 4;
+  int len = (int)pb_strlen(s);
+  for (; i < len; i++) WB(s + (unsigned)i, RB(s + (unsigned)i + 1));
+  WB(0xa979, 1);
+}
+
+/* 678a done: s[aced] = command | DS:5b4a, then 6375.. */
+static void pb_dir_finish(void) {
+  WB(PB_REC() + 4 + (unsigned)PB_STEP(), s_pb_dir_t | RB(0x5b4a));
+  if (s_pb_dir_res) {                     /* cancelled: 627e deletes the new step */
+    if (PB_STEP() >= 0) pb_delete_at(PB_STEP());
+    pb_edit_top();
+    return;
+  }
+  WB(0xaced, PB_STEP() + 1);              /* 637c */
+  WB(0xa979, 1);
+  if (s_pb_cmd == 0x10) { pb_edit_dispatch(); return; }   /* 638e: another move */
+  pb_edit_top();
+}
+
+/* 678a loop top 67de: wrap DS:5b4a into [lo, hi] skipping the passer, show it, wait */
+static void pb_dir_top(void) {
+  if (RSB(0x5b4a) == s_pb_dir_skip) WB(0x5b4a, RB(0x5b4a) + 1);
+  if (s_pb_dir_lo > RSB(0x5b4a)) WB(0x5b4a, s_pb_dir_hi);
+  if (s_pb_dir_hi < RSB(0x5b4a)) WB(0x5b4a, s_pb_dir_lo);
+  WB(PB_REC() + 4 + (unsigned)PB_STEP(), s_pb_dir_t | RB(0x5b4a));
+  pb_wait(PB_DIR);
+}
+
+/* 0dfe:678a the argument of the new step: direction (move) or pass target */
+static void f_0dfe_678a(void) {
+  uint8_t t = RB(PB_REC() + 4 + (unsigned)PB_STEP()) & 0xf0;
+  s_pb_dir_t = t;
+  if (t == 0x10) {
+    f_0dfe_68a6(0x4ff2);
+    s_pb_dir_lo = 0; s_pb_dir_hi = 7; s_pb_dir_skip = -1;
+  } else if (t == 0x20) {
+    f_0dfe_68a6(0x501e);
+    s_pb_dir_lo = 0; s_pb_dir_hi = 5; s_pb_dir_skip = PB_SLOT();
+  } else {
+    WB(0x5b4a, 0);
+    s_pb_dir_res = 0;
+    pb_dir_finish();
+    return;
+  }
+  pb_dir_top();
+}
+
+static void pb_dir_code(int code) {
+  code = f_0dfe_6440_code(code);
+  if (!code) return;
+  switch (code) {
+  case UI_TIMEOUT: case UI_ESC: s_pb_dir_res = 1; code = 0; break;
+  case UI_SELECT: case UI_SPACE: code = 0; s_pb_dir_res = 0; break;
+  case UI_LEFT: WB(0x5b4a, RB(0x5b4a) + 1); break;
+  case UI_RIGHT:
+    WB(0x5b4a, RB(0x5b4a) - 1);
+    if (RSB(0x5b4a) == s_pb_dir_skip) WB(0x5b4a, RB(0x5b4a) - 1);
+    break;
+  default: s_pb_dir_res = 1; break;       /* 686a (keeps going) */
+  }
+  if (code) { pb_dir_top(); return; }
+  pb_dir_finish();
+}
+
+/* 0dfe:69f6 starting position */
+static void pb_start_top(void) {
+  f_0dfe_68a6(0x5162);
+  pb_wait(PB_START);
+}
+static void pb_start_code(int code) {
+  code = f_0dfe_6440_code(code);
+  if (!code) return;
+  unsigned r = PB_REC();
+  int16_t x = RSW(r), y = RSW(r + 2);
+  switch (code) {
+  case 0: case 1: case 2: case 3: case 4: code = 0; break;
+  case 5: x -= 0x5e; break;
+  case 6: x += 0x5e; break;
+  case 7: y += 0x5e; break;
+  case 8: y -= 0x5e; break;
+  default: break;
+  }
+  f_0dfe_6a90(&x, &y);
+  WW(r, (uint16_t)x);
+  WW(r + 2, (uint16_t)y);
+  WB(0xa979, 1);
+  if (code) { pb_start_top(); return; }
+  pb_edit_top();
+}
+
+/* 0dfe:696c the play's name */
+static void pb_rename_done(int code) {
+  if (code == UI_SELECT && s_pb_entry[0]) {
+    pb_strcpy(PB_PLAY(PB_CUR()), s_pb_entry);
+    WB(0xa979, 1);
+    f_0dfe_5fa6();
+  }
+  pb_edit_top();
+}
+
+/* 6178: one 6440 code (s_pb_cmd) */
+static void pb_edit_dispatch(void) {
+  unsigned s = PB_REC() + 4;
+  int len = (int)pb_strlen(s);
+  int code = s_pb_cmd;
+  switch (code) {
+  case 0: case 1: case 2: pb_edit_done(); return;                       /* 61a6 */
+  case 3: case 4:                                                       /* 61ae */
+    if (PB_RO() || PB_STEP() >= 0) break;
+    if (PB_SLOT()) { pb_start_top(); return; }                          /* 69f6 */
+    f_0dfe_68e6();                                                      /* 696c */
+    pb_entry(0x5150, dstr(PB_PLAY(PB_CUR())), pb_rename_done);
+    return;
+  case 5:                                                               /* 61d6 */
+    if (PB_STEP() > (PB_RO() ? 0 : -1)) WB(0xaced, PB_STEP() - 1);
+    break;
+  case 6:                                                               /* 61f6 */
+    if (PB_STEP() < 0 || RB(s + (unsigned)PB_STEP()) != 0) WB(0xaced, PB_STEP() + 1);
+    break;
+  case 7:                                                               /* 621a */
+    WB(0x9429, PB_SLOT() > 0 ? PB_SLOT() - 1 : 5);
+    if (PB_RO() && PB_SLOT() <= 0) WB(0x9429, 1);
+    if (PB_SLOT() != 0) f_0dfe_63c6(PB_SLOT());
+    else WB(0xaced, 0xff);
+    break;
+  case 8:                                                               /* 625e */
+    WB(0x9429, PB_SLOT() < 5 ? PB_SLOT() + 1 : 1);
+    f_0dfe_63c6(PB_SLOT());
+    break;
+  case 9:                                                               /* 62c0 Backspace */
+    if (PB_RO() || PB_STEP() <= 0) break;
+    pb_delete_at(PB_STEP() - 1);
+    WB(0xaced, PB_STEP() - 1);
+    break;
+  case 10:                                                              /* 6274 Del */
+    if (PB_RO() || PB_STEP() < 0) break;
+    pb_delete_at(PB_STEP());
+    break;
+  default:                                                              /* 6310 a command */
+    if (PB_RO() || PB_STEP() < 0) break;
+    if (len >= 0xf) { pb_message(dstr(0x4fc6), pb_edit_top); return; }  /* script full */
+    for (int i = len; i >= PB_STEP(); i--) WB(s + (unsigned)i + 1, RB(s + (unsigned)i));
+    WB(s + (unsigned)PB_STEP(), code);
+    f_0dfe_678a();
+    return;
+  }
+  pb_edit_top();
+}
+
+static void pb_edit_code(int code) {
+  code = f_0dfe_6440_code(code);
+  if (!code) return;
+  s_pb_cmd = (uint8_t)code;
+  pb_edit_dispatch();
+}
+
+/* 0dfe:6146 */
+static void f_0dfe_6146(void) {
+  WB(0xad26, PB_CUR() < 4 ? 1 : 0);
+  pb_edit_top();
+}
+
+/* 0dfe:5f20 Edit this Play */
+static void f_0dfe_5f20(void) {
+  if (RB(PB_PLAY(PB_CUR())) != 0) {
+    s_pb_plays_win = false;                 /* 6c62 */
+    f_0dfe_6146();
+    return;
+  }
+  pb_message(dstr(0x4f7e), pb_menu_top);     /* no current play */
+}
+
+/* 0dfe:5e64 Delete this Play */
+static void pb_delete_yes(void) {
+  f_0dfe_6062(PB_CUR());
+  f_0dfe_5ede();
+  s_pb_plays_win = false;
+  pb_menu_top();
+}
+static void f_0dfe_5e64(void) {
+  if (PB_CUR() < 4) { pb_message(dstr(0x4efa), pb_menu_top); return; }
+  snprintf(s_pb_msgbuf, sizeof s_pb_msgbuf, dstr(0x4f42), dstr(PB_PLAY(PB_CUR())));
+  s_pb_msg = s_pb_msgbuf;
+  s_pb_after = pb_delete_yes;
+  s_pb = PB_DELETE;
+}
+
+/* 0dfe:5d56 Create New Play */
+static void pb_new_done(int code) {
+  if (code <= 2) { pb_menu_top(); return; }
+  int cl = s_pb_new;
+  f_0dfe_6062(cl);
+  unsigned p = PB_PLAY(cl);
+  pb_strcpy(p, s_pb_entry);
+  for (unsigned k = 0; k < 5; k++) {           /* starting positions DS:1732 / 173c */
+    WB(p + 0x12 + 0x14 * k, 0);
+    WW(p + 0x0e + 0x14 * k, RW(0x1732 + 2 * k));
+    WW(p + 0x10 + 0x14 * k, RW(0x173c + 2 * k));
+  }
+  f_0dfe_5ec4(cl);
+  s_pb_plays_win = false;
+  f_0dfe_5f20();
+}
+static void f_0dfe_5d56(void) {
+  int cl = 0;
+  while (cl < 0x10 && RB(PB_PLAY(cl)) != 0) cl++;
+  if (cl >= 0x10) { pb_message(dstr(0x4eca), pb_menu_top); return; }  /* no space */
+  s_pb_new = cl;
+  pb_entry(0x4eb8, "", pb_new_done);
+}
+
+/* --- 0dfe:5a8a ------------------------------------------------------------------------------ */
+
+static void pb_exit(void) {
+  s_pb_plays_win = false;         /* 6c62 */
+  f_0dfe_5d28();                  /* (6048 closes the play window, 5caa frees the bank) */
+  s_pb = PB_OFF;
+}
+
+/* 5ad4 loop top: 6b28 (the team's plays), the menu */
+static void pb_menu_top(void) {
+  s_pb_plays_win = true;
+  if (!s_pb_menu_ok) { menu_open(&s_pb_menu, 0x167c); s_pb_menu_ok = true; }
+  WW(0x5cac, 0x1554);
+  s_pb_since = bios_now();
+  s_pb = PB_MENU;
+}
+
+static void pb_menu_result(int r) {
+  r &= 0xff;
+  switch (r) {
+  case 0x81: pb_replace_begin(); return;     /* Use this Play */
+  case 0x82: f_0dfe_5f20(); return;          /* Edit */
+  case 0x83: f_0dfe_5e64(); return;          /* Delete */
+  case 0x84: f_0dfe_5d56(); return;          /* Create */
+  case 1: case 2: pb_exit(); return;         /* Looks OK (0x102) / Esc / timeout */
+  case 0x80: f_0dfe_5ede(); break;           /* Next Playbook Page */
+  default: break;
+  }
+  pb_menu_top();
+}
+
+void playbook_open(void) {
+  f_0dfe_5b54();
+  f_0dfe_5b80();
+  s_pb_help = NULL;
+  f_0dfe_5ec4(PB_CUR());
+  pb_menu_top();
+}
+
+bool playbook_active(void) { return s_pb != PB_OFF; }
+
+void playbook_key(int key) {
+  switch (s_pb) {
+  case PB_OFF: break;
+  case PB_MENU: {
+    s_pb_since = bios_now();
+    int r = menu_key(&s_pb_menu, key);
+    if (r) pb_menu_result(r);
+    break;
+  }
+  case PB_MSG:
+    if (prompt_code(key) != UI_NONE) s_pb_after();
+    break;
+  case PB_DELETE: {
+    int c = prompt_code(key);
+    if (c == UI_NONE) break;
+    if (c == 'Y') s_pb_after();
+    else pb_menu_top();
+    break;
+  }
+  case PB_ENTRY: {                            /* 3198 / 8db0 */
+    int code = ui_key_code(key, 1);
+    size_t len = strlen(s_pb_entry);
+    if (code == UI_BKSP && len) s_pb_entry[--len] = 0;
+    if (code >= 0x20 && len < 0xe - 1 && !(code == ' ' && len == 0)) {
+      s_pb_entry[len++] = (char)code;
+      s_pb_entry[len] = 0;
+    }
+    if (code == UI_SELECT || code == UI_TIMEOUT || code == UI_ESC) {
+      while (len && s_pb_entry[len - 1] == ' ') s_pb_entry[--len] = 0;
+      s_pb_entry_done(code);
+    }
+    break;
+  }
+  case PB_REPLACE: pb_replace_code(ui_key_code(key, 0)); break;
+  case PB_EDIT: pb_edit_code(ui_key_code(key, 0)); break;
+  case PB_DIR: pb_dir_code(ui_key_code(key, 0)); break;
+  case PB_START: pb_start_code(ui_key_code(key, 0)); break;
+  }
+}
+
+void playbook_tick(void) {
+  uint32_t now = bios_now();
+  bool wait = s_pb == PB_EDIT || s_pb == PB_DIR || s_pb == PB_START || s_pb == PB_REPLACE;
+  if (wait) {                                 /* 64da / 6d6c: on 10 ticks, off 6 */
+    if (RB(0xab0c) ? now > s_pb_blink_t + 10 : now > s_pb_blink_t + 6) {
+      bool on = !RB(0xab0c);
+      WB(0xab0c, on);
+      if (s_pb != PB_REPLACE) WB(0xa978, on);
+      s_pb_blink_t = now;
+    }
+  }
+  if ((wait || s_pb == PB_MENU) && RW(0x5cac) && now - s_pb_since >= RW(0x5cac)) {
+    switch (s_pb) {
+    case PB_MENU: pb_menu_result(UI_TIMEOUT); break;
+    case PB_REPLACE: pb_replace_code(UI_TIMEOUT); break;
+    case PB_EDIT: pb_edit_code(UI_TIMEOUT); break;
+    case PB_DIR: pb_dir_code(UI_TIMEOUT); break;
+    case PB_START: pb_start_code(UI_TIMEOUT); break;
+    default: break;
+    }
+  }
+}
+
+/* --- drawing ------------------------------------------------------------------------------- */
+
+/* c617 into the diagram back buffer, which 5f48 (ce6b) shows at (0x18, 0x22): (0x18, 0) .. */
+static void pb_sprite(int idx, int x, int y) {
+  const Sprite *s = s_pb_spr[idx];
+  if (!s) return;
+  int left = x - s->hot_x;
+  if (left < 0) left = 0;
+  left &= ~1;
+  int ox = VID_ORIGIN_X();
+  sprite_blit(s, ox + left, y - s->hot_y + 0x22, false, NULL, ox + 0x18, 0x22, ox + 0x128, 0x82);
+}
+
+/* 0dfe:65f2 the script of skater record r */
+static void f_0dfe_65f2(unsigned r) {
+  int16_t x = RSW(r), y = RSW(r + 2);
+  unsigned p = r + 4;
+  for (int si = 0;; si++) {
+    uint8_t b = RB(p++);
+    int spr = -1, dxo = 0, dyo = 0;
+    int16_t vx = 0, vy = 0;
+    unsigned lo = b & 0xf;
+    switch (b & 0xf0) {
+    case 0x00: if (si == 0) spr = 0x12; break;                 /* scpt: start */
+    case 0x10:                                                  /* move: arrow */
+      spr = 1 + (int)lo;
+      vx = (int16_t)(pb_cos((uint8_t)(lo << 5)) * 5);
+      vy = (int16_t)(pb_sin((uint8_t)(lo << 5)) * 5);
+      break;
+    case 0x20:                                                  /* pass: target label */
+      dxo = 8; dyo = -8;
+      spr = si == PB_STEP() ? (lo < 6 ? 9 + (int)lo : -1) : 0x0f;
+      break;
+    case 0x30: spr = 0x10; break;                               /* scsh */
+    case 0x40: spr = 0x11; break;                               /* swiv */
+    default: break;
+    }
+    if (spr > 0x12) spr = -1;
+    if (spr >= 0 && !(RB(0xa978) && si == PB_STEP())) {
+      int sy = -((int16_t)(y * 2) / 0x39 - dyo) + 0x2f;
+      int sx = (int16_t)(x * 2) / 0x2f + dxo + 0xa0;
+      pb_sprite(spr, sx, sy);
+    }
+    x = (int16_t)(x + vx);
+    y = (int16_t)(y + vy);
+    f_0dfe_6a90(&x, &y);
+    if (b == 0) break;
+  }
+}
+
+/* 0dfe:60c0 item i of skater `slot`'s row (i < 0: "C:" label), in the colours set */
+static void pb_item(int slot, int i) {
+  unsigned r = (uint16_t)(0xb31e + 0x72 * PB_CUR() + 0x14 * (unsigned)slot);
+  if (i < 0) {
+    cursor(0x20 - 0x18, 0x90 + slot * 8);
+    puts8(dstr(0x1758 + 3 * (unsigned)slot));
+    puts8(dstr(0x4fc4));
+    return;
+  }
+  char c[2] = { (char)RB(0x1746 + ((RB(r + 4 + (unsigned)i) >> 4) & 0xf)), 0 };
+  cursor(0x20 + i * 8, 0x90 + slot * 8);
+  puts8(c);
+}
+
+void playbook_draw(void) {
+  if (s_pb == PB_OFF) return;
+  int ox = VID_ORIGIN_X();
+  /* 5f48: the rink diagram and the current skater's script */
+  if (s_pb_spr[0]) {
+    const Sprite *rk = s_pb_spr[0];
+    sprite_blit(rk, ox + 0x18 - rk->hot_x, 0x22 - rk->hot_y, false, NULL, ox + 0x18, 0x22, ox + 0x128, 0x82);
+  } else {
+    vid_fill_rect(ox + 0x18, 0x22, 0x110, 0x60, 3);
+  }
+  f_0dfe_65f2(PB_REC());
+  /* 5fa6: window (0, 0x90, 0xb8, 0x38), fill 2, frame 3 */
+  bool blink = RB(0xab0c) && (s_pb == PB_EDIT || s_pb == PB_DIR || s_pb == PB_START);
+  ui_window(0, 0x90, 0xb8, 0x38, 2, 3, false);
+  font_set_color(blink && PB_SLOT() == 0 ? 2 : 3, blink && PB_SLOT() == 0 ? 3 : 2);
+  cursor(8, 0x90);
+  puts8(dstr(0x4fbc));                               /* "Play: " */
+  font_set_color(3, 2);
+  puts8(dstr(PB_PLAY(PB_CUR())));
+  for (int slot = 1; slot < 6; slot++) {
+    unsigned r = (uint16_t)(0xb31e + 0x72 * PB_CUR() + 0x14 * (unsigned)slot);
+    font_set_color(3, 2);
+    pb_item(slot, -1);
+    int n = (int)pb_strlen(r + 4);
+    for (int i = 0; i < n; i++) pb_item(slot, i);
+  }
+  if (blink && PB_SLOT() != 0) {                     /* 6590: 60c0(aced) inverse */
+    font_set_color(2, 3);
+    pb_item(PB_SLOT(), PB_STEP());
+  }
+  /* 6b28: the team's "Current Plays", (0xb8, 0x90, 0x88, 0x38), fill 5, frame 3 */
+  if (s_pb_plays_win) {
+    unsigned t = (uint16_t)(0x41 * RSB(0xbaf4));
+    char buf[0x2a];
+    ui_window(0xb8, 0x90, 0x88, 0x38, 5, 3, false);
+    font_set_color(3, 5);
+    puts_centred(0xb8 + 0x44, 0x90, dstr(0xae37 + t));
+    if (RB(0xae42 + t)) {
+      snprintf(buf, sizeof buf, dstr(0x518c), dstr(0xae42 + t));   /* "GM: %s" */
+      puts_centred(0xb8 + 0x44, 0x90 + 0x30, buf);
+    }
+    cursor(0xb8 + 8, 0x90 + 8);
+    puts8(dstr(0x5194));                             /* "Current Plays:" */
+    for (int i = 0; i < 4; i++) {                    /* 6c0a */
+      bool inv = s_pb == PB_REPLACE && RB(0xab0c) && i == RSB(0xab0d);
+      font_set_color(inv ? 5 : 3, inv ? 3 : 5);
+      snprintf(buf, sizeof buf, dstr(0x51a4), i + 1, dstr(PB_PLAY(RB(0xae2e + t + (unsigned)i))));
+      cursor(0xb8 + 8, 0x90 + 0x10 + i * 8);
+      puts8(buf);
+    }
+  }
+  if (s_pb_help) ui_prompt(0x140, 0xa0, s_pb_help);
+  switch (s_pb) {
+  case PB_MENU: menu_draw(&s_pb_menu, dstr(0x4e8a)); break;        /* "Playbook" */
+  case PB_REPLACE: ui_prompt(0x60, 0xac, dstr(0x51aa)); break;
+  case PB_MSG: case PB_DELETE: ui_prompt(160, 100, s_pb_msg); break;
+  case PB_ENTRY: {                                                  /* 3198 */
+    ui_window(0x30, 0x44, 0xc8, 0x40, 0, 3, true);
+    font_set_color(3, 0);
+    cursor(0x40, 0x54);
+    puts8(dstr(s_pb_entry_prompt));
+    int x0 = 0x40 - 3, y0 = 0x64 - 3, x1 = 0x40 + 0xe * 8 + 2, y1 = 0x64 + 0xa;   /* 8d64 */
+    vid_fill_rect(ox + x0, y0, x1 - x0 + 1, 1, 3);
+    vid_fill_rect(ox + x0, y1, x1 - x0 + 1, 1, 3);
+    vid_fill_rect(ox + x0, y0, 1, y1 - y0 + 1, 3);
+    vid_fill_rect(ox + x1, y0, 1, y1 - y0 + 1, 3);
+    cursor(0x40, 0x64);
+    puts8(s_pb_entry);
+    font_set_color(3, 3);                                           /* 8e8a cursor block */
+    puts8(" ");
+    break;
+  }
+  default: break;
   }
 }

@@ -87,6 +87,7 @@ void match_sim_ai_73da(unsigned p);    /* player ratings */
 void match_sim_ai_58f4(unsigned team); /* CPU line change */
 void match_sim_ai_598c(unsigned team); /* pull/return the goalie */
 const char *match_sim_data_dir(void);  /* as given to match_sim_set_data_dir */
+void match_sim_rosters_forget(void);   /* 0000:d15e forget the cached rosters (DS:aa8e = 0xff) */
 
 /* --- match_fight.c -------------------------------------------------------- */
 void f_0000_8bae(void);          /* fight_begin: DS:5922 vs DS:5924, phase 8 (skate together) */
@@ -152,3 +153,16 @@ void match_frame_draw(void);             /* the open prompt / menu */
 bool match_frame_song(const char **name, bool *loop);
 void match_frame_next_line(unsigned team);  /* 0000:5530 next_line (also the B button) */
 void match_frame_pull_goalie(unsigned team); /* 0000:598c pull / return the goalie */
+/* Playbook 0dfe:5a8a (match_frame.c) for the coached team DS:baf4: show / edit the 16 plays of
+ * PLAYBOOK.BIN (DS:b324), set the team's 4 play keys (GTEAMS +0x24, DS:0e1c), and write
+ * PLAYBOOK.BIN back into match_sim_data_dir() if a play changed. Non-blocking like the frame
+ * code's menus: playbook_open(), then feed keys / 60 Hz ticks and draw it over the screen
+ * until playbook_active() is false. Callers: Coach 0000:56a0, League's Coach Functions 3d78. */
+void playbook_open(void);
+bool playbook_active(void);
+void playbook_key(int bios_key);
+void playbook_tick(void);
+void playbook_draw(void);
+/* 0dfe:2c70 the player card of the cursor row DS:ba5a[DS:9a7e] of roster DS:a642[DS:9a7e]
+ * (team DS:9a70[..]), drawn beside that roster window. Also used by league.c. */
+void f_0dfe_2c70_draw(void);
