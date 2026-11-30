@@ -97,6 +97,7 @@ static void usage(void) {
           "  --narrow          4:3 only (no widescreen; F12 toggles)\n"
           "  --max-fps N       frame rate cap (default 60, 0 = unlimited)\n"
           "  --original-colors the original two uniform sets instead of per-team jerseys\n"
+          "  --no-interp       show each game step as is (the original's ~9 fps pacing in play)\n"
           "  --screenshot P.bmp  headless: save the last frame\n"
           "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...\n"
           "  --press F:KEY     headless: press KEY at frame F (a character, or esc enter space up down\n"
