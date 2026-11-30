@@ -598,7 +598,7 @@ static void blit_mirrored(const Picture *pic, int dst_x) {
     int fx = dst_x + x;
     if (fx < 0 || fx >= g_fb.width) continue;
     int sx = pic->w - 1 - x;
-    for (int y = 0; y < h; y++) g_fb.pixels[y * g_fb.width + fx] = pic->pixels[y * pic->w + sx];
+    for (int y = 0; y < h; y++) fb_set(y * g_fb.width + fx, pic->pixels[y * pic->w + sx]);
   }
 }
 

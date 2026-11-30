@@ -42,6 +42,9 @@ void sprite_draw_ex(const Sprite *s, int x, int y, bool flip_x);
 /* Draw with the top-left corner at framebuffer (left, top), clipped to [clip_x0, clip_x1) x
  * [clip_y0, clip_y1) and the framebuffer. flip_x: source column c goes to left + w - 1 - c.
  * remap (256 bytes, may be NULL) translates every drawn colour (the game's DS:6030 LUT). */
+/* True colour: resolve the palette sprite pixels with `pal` (256 colours) instead of the
+ * current palette, e.g. a team's jersey colours. NULL restores the current palette. */
+void sprite_set_palette(const uint32_t *pal);
 void sprite_blit(const Sprite *s, int left, int top, bool flip_x, const uint8_t *remap,
                  int clip_x0, int clip_y0, int clip_x1, int clip_y1);
 /* Copy the picture rectangle at (src_x, src_y), w x h, to framebuffer (dst_x, dst_y), clipped. */

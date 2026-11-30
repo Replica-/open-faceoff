@@ -10,7 +10,6 @@ static SDL_Renderer *s_renderer;
 static SDL_Texture  *s_texture;
 static int           s_tex_width;
 static bool          s_widescreen;
-static uint32_t      s_rgb[VID_H * VID_MAX_W];
 static bool          s_headless;
 static int           s_out_w = 1920, s_out_h = 1080; /* headless "display" size */
 
@@ -90,10 +89,9 @@ void vid_present(void) {
   if (s_headless) { g_fb.width = want; return; }
 
   const int w = g_fb.width;
-  for (int i = 0; i < w * VID_H; i++) s_rgb[i] = g_fb.palette[g_fb.pixels[i]];
 
   if (ensure_texture(w)) {
-    SDL_UpdateTexture(s_texture, NULL, s_rgb, w * (int)sizeof(uint32_t));
+    SDL_UpdateTexture(s_texture, NULL, g_fb.rgb, w * (int)sizeof(uint32_t));
 
     int ow = 0, oh = 0;
     SDL_GetRenderOutputSize(s_renderer, &ow, &oh);
@@ -111,21 +109,41 @@ void vid_present(void) {
   g_fb.width = want;
 }
 
-void vid_clear(uint8_t color) { memset(g_fb.pixels, color, (size_t)g_fb.width * VID_H); }
+void vid_clear(uint8_t color) {
+  const int n = g_fb.width * VID_H;
+  const uint32_t c = g_color_override_on[color] ? g_color_override[color] : g_fb.palette[color];
+  memset(g_fb.pixels, color, (size_t)n);
+  for (int i = 0; i < n; i++) g_fb.rgb[i] = c;
+}
 
-void vid_fill_rect(int x, int y, int w, int h, uint8_t color) {
+void vid_fill_rect_rgb(int x, int y, int w, int h, uint8_t index, uint32_t rgb) {
   int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
   int x1 = x + w > g_fb.width ? g_fb.width : x + w;
   int y1 = y + h > VID_H ? VID_H : y + h;
   for (int yy = y0; yy < y1; yy++)
-    if (x1 > x0) memset(&g_fb.pixels[yy * g_fb.width + x0], color, (size_t)(x1 - x0));
+    for (int xx = x0; xx < x1; xx++) fb_set_rgb(yy * g_fb.width + xx, index, rgb);
+}
+
+uint32_t g_color_override[256];
+uint8_t  g_color_override_on[256];
+
+void vid_override_color(uint8_t index, uint32_t rgb) { g_color_override[index] = rgb; g_color_override_on[index] = 1; }
+void vid_override_off(uint8_t index) { g_color_override_on[index] = 0; }
+void vid_clear_overrides(void) { memset(g_color_override_on, 0, sizeof g_color_override_on); }
+
+void vid_fill_rect(int x, int y, int w, int h, uint8_t color) {
+  vid_fill_rect_rgb(x, y, w, h, color, g_color_override_on[color] ? g_color_override[color] : g_fb.palette[color]);
 }
 
 uint32_t vid_checksum(void) {
-  /* FNV-1a over the visible frame (indices + palette), for headless regression checks. */
+  /* FNV-1a over the visible frame's colours, for headless regression checks. */
   uint32_t h = 2166136261u;
-  for (int i = 0; i < g_fb.width * VID_H; i++) h = (h ^ g_fb.pixels[i]) * 16777619u;
-  for (int i = 0; i < 256; i++) h = (h ^ g_fb.palette[i]) * 16777619u;
+  for (int i = 0; i < g_fb.width * VID_H; i++) {
+    uint32_t c = g_fb.rgb[i];
+    h = (h ^ (c & 0xff)) * 16777619u;
+    h = (h ^ ((c >> 8) & 0xff)) * 16777619u;
+    h = (h ^ ((c >> 16) & 0xff)) * 16777619u;
+  }
   return h;
 }
 
@@ -144,7 +162,7 @@ bool vid_save_bmp(const char *path) {
   uint8_t row[VID_MAX_W * 3 + 4] = { 0 };
   for (int y = h - 1; y >= 0 && ok; y--) {
     for (int x = 0; x < w; x++) {
-      uint32_t c = g_fb.palette[g_fb.pixels[y * w + x]];
+      uint32_t c = g_fb.rgb[y * w + x];
       row[x * 3] = (uint8_t)c; row[x * 3 + 1] = (uint8_t)(c >> 8); row[x * 3 + 2] = (uint8_t)(c >> 16);
     }
     ok = SDL_WriteIO(io, row, (size_t)stride) == (size_t)stride;

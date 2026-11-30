@@ -21,8 +21,8 @@ void font_draw_char(int x, int y, char c) {
     for (int b = 0; b < 8; b++) {
       int xx = x + b;
       if ((unsigned)xx >= (unsigned)g_fb.width) continue;
-      if (g[r] & (0x80 >> b)) g_fb.pixels[yy * g_fb.width + xx] = (uint8_t)s_fg;
-      else if (s_bg != FONT_TRANSPARENT) g_fb.pixels[yy * g_fb.width + xx] = (uint8_t)s_bg;
+      if (g[r] & (0x80 >> b)) fb_set(yy * g_fb.width + xx, (uint8_t)s_fg);
+      else if (s_bg != FONT_TRANSPARENT) fb_set(yy * g_fb.width + xx, (uint8_t)s_bg);
     }
   }
 }

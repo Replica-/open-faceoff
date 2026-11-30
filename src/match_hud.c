@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "font.h"
+#include "team_colors.h"
 #include "video.h"
 
 #define RB(o)    ds_u8(o)
@@ -43,6 +44,7 @@
 /* --- the persistent strip, tick detection ------------------------------------ */
 
 static uint8_t  s_strip[VID_BASE_W * HUD_H];
+static uint32_t s_strip_rgb[VID_BASE_W * HUD_H]; /* true colour of the kept strip */
 static bool     s_have_frame, s_tick, s_first;
 static uint16_t s_last_frame;
 
@@ -76,13 +78,15 @@ void match_hud_strip_show(void) {
 void match_hud_strip_keep(int x0, int x1) {
   int ox = VID_ORIGIN_X();
   for (int y = 0; y < HUD_H; y++)
-    memcpy(&g_fb.pixels[y * g_fb.width + ox + x0], &s_strip[y * VID_BASE_W + x0], (size_t)(x1 - x0));
+    for (int x = x0; x < x1; x++)
+      fb_set_rgb(y * g_fb.width + ox + x, s_strip[y * VID_BASE_W + x], s_strip_rgb[y * VID_BASE_W + x]);
 }
 
 void match_hud_strip_save(void) {
   int ox = VID_ORIGIN_X();
   for (int y = 0; y < HUD_H; y++)
-    memcpy(&s_strip[y * VID_BASE_W], &g_fb.pixels[y * g_fb.width + ox], VID_BASE_W);
+    { memcpy(&s_strip[y * VID_BASE_W], &g_fb.pixels[y * g_fb.width + ox], VID_BASE_W);
+      memcpy(&s_strip_rgb[y * VID_BASE_W], &g_fb.rgb[y * g_fb.width + ox], VID_BASE_W * sizeof(uint32_t)); }
 }
 
 /* --- drawing primitives (MCGA, 320-px screen coordinates) ---------------------- */
@@ -130,7 +134,40 @@ static void bevel(int x, int y, int w, int h) {
   s_color = base;
 }
 
-static void text_color(int fg, int bg) { font_set_color(fg, bg); }         /* 0dfe:bc67 */
+/* Port extra (true colour): while team t's panel is drawn, its panel colour DS:08fa[t]
+ * (and the bevel's +8 shade) become the team's own colours, and text on the panel turns
+ * black or white to stay readable. */
+static int s_panel_depth, s_panel_team = -1, s_panel_col;
+static uint32_t s_panel_text;
+
+static void panel_begin(int team) {
+  if (!g_opt_team_colors) return;
+  if (s_panel_depth++ > 0) return;
+  int col = RSB(0x08fa + team) & 0xff;
+  uint32_t bg = team_side_color(team, 3);
+  vid_override_color((uint8_t)col, bg);
+  vid_override_color((uint8_t)(col + 8), team_side_color(team, 1));
+  s_panel_col = col;
+  s_panel_text = team_text_color(bg);
+  s_panel_team = team;
+}
+
+static void panel_end(void) {
+  if (!g_opt_team_colors || s_panel_depth == 0) return;
+  if (--s_panel_depth > 0) return;
+  vid_override_off((uint8_t)s_panel_col);
+  vid_override_off((uint8_t)(s_panel_col + 8));
+  vid_override_off(3);
+  s_panel_team = -1;
+}
+
+static void text_color(int fg, int bg) {                                     /* 0dfe:bc67 */
+  font_set_color(fg, bg);
+  if (s_panel_team >= 0) {
+    if (fg == 3 && (bg == s_panel_col || bg == FONT_TRANSPARENT)) vid_override_color(3, s_panel_text);
+    else vid_override_off(3);
+  }
+}
 static void text_cursor(int x, int y) {                                      /* 0dfe:bc46 */
   if (x != -1) { s_tx = x; s_tx0 = x; }
   if (y != -1) s_ty = y;
@@ -261,15 +298,18 @@ static int8_t f_0000_166c(int team, int line) {
 
 /* 0000:16aa clear the panel below the team name */
 static void f_0000_16aa(int team) {
+  panel_begin(team);  /* port extra: team colours */
   int x = team ? 0xe0 : 0;
   s_color = RSB(0x08fa + team);
   fill(x + 2, 0x18, x + 0x5d, 0x31);
+  panel_end();
 }
 
 static const Sprite *s_ebar;
 
 /* 0000:1516 line number + fatigue bar n (0..2 team 0, 3..5 team 1) */
 static void f_0000_1516(int n) {
+  panel_begin(n >= 3);  /* port extra: team colours */
   int team = n >= 3, line = team ? n - 3 : n;
   int x = team ? 0xe0 : 0;
   int col = RB(0x08fa + team);
@@ -294,10 +334,12 @@ static void f_0000_1516(int n) {
   }
   sprite_at(s_ebar, x + 8, 0x30 - h);            /* DS:ad2e ebar */
   WB(c, (uint8_t)h);
+  panel_end();
 }
 
 /* 0000:1700 "Penalties:" and the players in the box */
 static void f_0000_1700(int team) {
+  panel_begin(team);  /* port extra: team colours */
   int col = RSB(0x08fa + team);
   int x = team ? 0xe4 : 4;
   text_color(3, col);
@@ -327,10 +369,12 @@ static void f_0000_1700(int team) {
     s_color = col;
     fill(x - 2, s_ty, x + 0x57, 0x31);
   }
+  panel_end();
 }
 
 /* 0000:189e "Select:" the player DS:a958[team] (set when a human switches skaters) */
 static void f_0000_189e(int team) {
+  panel_begin(team);  /* port extra: team colours */
   f_0000_16aa(team);
   int col = RSB(0x08fa + team);
   int x = team ? 0xe4 : 4;
@@ -344,10 +388,12 @@ static void f_0000_189e(int team) {
            (const char *)&g_ds[RW(0x46 + 2u * RB(p + 0x22))]);    /* " G", " C", "RW" ... */
   text_puts(buf);
   WW(0xa958 + 2u * (unsigned)team, 0);
+  panel_end();
 }
 
 /* 0000:13b4 whole team panel */
 static void f_0000_13b4(int team) {
+  panel_begin(team);  /* port extra: team colours */
   int col = RSB(0x08fa + team);
   int x = team ? 0xe0 : 0;
   set_clip(0, 0x36);
@@ -372,6 +418,7 @@ static void f_0000_13b4(int team) {
   case 2: f_0000_189e(team); break;
   default: break;
   }
+  panel_end();
 }
 
 /* 0000:1066 hud_panels_draw: once per (original) frame. */

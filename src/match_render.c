@@ -622,30 +622,30 @@ static void hud_sprite(const Sprite *s, int x, int y) {
 }
 
 /* Port extra (team_colors.c): each team's own jersey colours, set by f_0000_2512. */
-static uint8_t s_team_lut[2][256];
-static const uint8_t *s_team_remap;
+static uint32_t s_team_pal[2][256];   /* true colour: each team's sprite palette */
+static bool s_team_pal_on;
 
 /* DS:6030: the colour remap LUT used by the RLE sprite draw (0 = none). */
 static const uint8_t *cur_remap(void) {
-  if (s_team_remap) return s_team_remap;
+  (void)s_team_pal_on;
   return ds_u16(0x6030) == 0x994c ? &g_ds[0x994c] : NULL;
 }
 
-/* Rink palette + (port extra) the two teams' jersey ramps in unused palette slots. */
+/* Rink palette + (port extra) the two teams' exact jersey colours (true colour). */
 static void apply_rink_palette(void) {
   pic_apply_palette(&s_rink);
-  if (g_opt_team_colors) team_colors_apply(ds_u8(0x08f8), ds_u8(0x08f9), s_team_lut[0], s_team_lut[1]);
+  if (g_opt_team_colors) team_colors_apply(ds_u8(0x08f8), ds_u8(0x08f9), s_team_pal[0], s_team_pal[1]);
 }
 
 /* --- 0000:2512 team_color_remap (MCGA) ---------------------------------------- */
 static void f_0000_2512(unsigned rec) {
   ds_w8(0xbad8, 0);
   ds_w16(0x6030, 0);
-  s_team_remap = NULL;
+  sprite_set_palette(NULL); s_team_pal_on = false;
   if ((int8_t)ds_u8(rec + 0x17) < 4) ds_w8(0xbad8, 1); /* human: draw the thex marker */
   uint8_t team = ds_u8(rec + 0x1d);
   if (team >= 2) return;
-  if (g_opt_team_colors && ds_u8(0x5681) != 2) { s_team_remap = s_team_lut[team]; return; }
+  if (g_opt_team_colors && ds_u8(0x5681) != 2) { sprite_set_palette(s_team_pal[team]); s_team_pal_on = true; return; }
   if (ds_u8(0x08fa + team) == 2) return;
   ds_w16(0x6030, 0x994c);
   if (ds_u8(0x5681) == 2) {
@@ -985,6 +985,7 @@ void match_render(const uint8_t *prev, double alpha) {
   /* 0dfe:c1ae + 0dfe:ce6b: rink window -> screen rows 0x36..199 (0..199 in mode 5) */
   pic_blit_rect(&s_rink, s_view_left, s_cam_y, 0, s_view_top, w, VID_H - s_view_top);
   f_0000_20a2();
+  sprite_set_palette(NULL);
   f_0000_1fa2();
 
   memcpy(snap, s_save, STATE_SIZE);

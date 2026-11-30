@@ -64,8 +64,8 @@ static void shade(int x0, int y0, int x1, int y1) {
     for (int x = x0; x <= x1; x++) {
       int fx = VID_ORIGIN_X() + x;
       if ((unsigned)fx >= (unsigned)g_fb.width) continue;
-      uint8_t *p = &g_fb.pixels[y * g_fb.width + fx];
-      if (*p < 8) *p += 8;
+      int i = y * g_fb.width + fx;
+      if (g_fb.pixels[i] < 8) fb_set(i, (uint8_t)(g_fb.pixels[i] + 8));
     }
   }
 }

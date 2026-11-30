@@ -39,31 +39,44 @@ static int dist2(Rgb a, Rgb b) {
 /* The original jersey ramp 0x10..0x15 goes 0x51..0xf3 in brightness. */
 static const int k_ramp[TEAM_COLOR_COUNT] = { 0x51, 0x71, 0xa2, 0xc3, 0xd3, 0xf3 };
 
-static void write_ramp(int first, Rgb c) {
-  for (int k = 0; k < TEAM_COLOR_COUNT; k++) {
-    int f = k_ramp[k];
-    /* dark colours get a little lift so their folds stay visible */
-    int r = (c.r * f) / 0xf3 + (0x18 * f) / 0xf3, g = (c.g * f) / 0xf3 + (0x18 * f) / 0xf3, b = (c.b * f) / 0xf3 + (0x18 * f) / 0xf3;
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (b > 255) b = 255;
-    g_fb.palette[first + k] = (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
-  }
+static uint32_t shade_of(Rgb c, int k) {
+  int f = k_ramp[k];
+  /* dark colours get a little lift so their folds stay visible */
+  int r = (c.r * f) / 0xf3 + (0x18 * f) / 0xf3, g = (c.g * f) / 0xf3 + (0x18 * f) / 0xf3, b = (c.b * f) / 0xf3 + (0x18 * f) / 0xf3;
+  if (r > 255) r = 255;
+  if (g > 255) g = 255;
+  if (b > 255) b = 255;
+  return (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
 }
 
-static void build_lut(uint8_t lut[256], int first) {
-  for (int i = 0; i < 256; i++) lut[i] = (uint8_t)i;
-  for (int k = 0; k < TEAM_COLOR_COUNT; k++) lut[TEAM_COLOR_FIRST + k] = (uint8_t)(first + k);
-}
+static Rgb s_side[2] = { { 0xd0, 0x18, 0x18 }, { 0x10, 0xa0, 0x10 } };
 
-void team_colors_apply(int team0, int team1, uint8_t lut0[256], uint8_t lut1[256]) {
+void team_colors_choose(int team0, int team1) {
   if (team0 < 0 || team0 >= 20) team0 = 0;
   if (team1 < 0 || team1 >= 20) team1 = 1;
   Rgb c0 = k_colors[team0].home, c1 = k_colors[team1].home;
   if (dist2(c0, c1) < 110 * 110) c1 = k_colors[team1].away;
   if (dist2(c0, c1) < 110 * 110) c1 = k_colors[team1].home; /* both clash: keep home */
-  write_ramp(0xc0, c0);
-  write_ramp(0xc8, c1);
-  build_lut(lut0, 0xc0);
-  build_lut(lut1, 0xc8);
+  s_side[0] = c0;
+  s_side[1] = c1;
+}
+
+uint32_t team_side_color(int side, int shade) {
+  if (shade < 0) shade = 0;
+  if (shade >= TEAM_COLOR_COUNT) shade = TEAM_COLOR_COUNT - 1;
+  return shade_of(s_side[side & 1], shade);
+}
+
+uint32_t team_text_color(uint32_t bg) {
+  int r = (int)(bg >> 16 & 0xff), g = (int)(bg >> 8 & 0xff), b = (int)(bg & 0xff);
+  return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? 0x000000 : 0xffffff;
+}
+
+void team_colors_apply(int team0, int team1, uint32_t pal0[256], uint32_t pal1[256]) {
+  team_colors_choose(team0, team1);
+  uint32_t *pal[2] = { pal0, pal1 };
+  for (int s = 0; s < 2; s++) {
+    for (int i = 0; i < 256; i++) pal[s][i] = g_fb.palette[i];
+    for (int k = 0; k < TEAM_COLOR_COUNT; k++) pal[s][TEAM_COLOR_FIRST + k] = shade_of(s_side[s], k);
+  }
 }

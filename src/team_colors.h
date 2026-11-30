@@ -1,18 +1,26 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
-/* Port extra: per-team jersey colours. The original has two uniform sets (its own colours
- * 0x10..0x15, and a green remap to 0x1c..0x21 via DS:994c). Here every team gets its own
- * colour ramp in palette slots the game never uses (0xc0..0xc5 team 0, 0xc8..0xcd team 1),
- * and a remap LUT per team sends the jersey colours 0x10..0x15 there. */
-
-#include <stdbool.h>
+/* Port extra: per-team colours. The original has two uniform sets (its own colours
+ * 0x10..0x15, and a green remap to 0x1c..0x21 via DS:994c). With the true-colour
+ * framebuffer every team instead gets exact jersey colours: a palette per team
+ * (the current palette with the jersey shades 0x10..0x15 replaced), used to resolve
+ * that team's sprites, and its colour for the scoreboards and panels. */
 
 extern bool g_opt_team_colors;  /* default true; --original-colors turns it off */
 
 #define TEAM_COLOR_FIRST 0x10   /* jersey colours in the sprites */
 #define TEAM_COLOR_COUNT 6
 
-/* Write both teams' ramps into g_fb.palette (call after the rink palette is applied)
- * and fill the remap tables. If the colours clash, team 1 wears its alternate. */
-void team_colors_apply(int team0, int team1, uint8_t lut0[256], uint8_t lut1[256]);
+/* Choose both sides' colours (team 1 wears its alternate if they clash) and build their
+ * sprite palettes from the current g_fb.palette. Call after the palette is set. */
+void team_colors_apply(int team0, int team1, uint32_t pal0[256], uint32_t pal1[256]);
+
+/* The colour side 0/1 wears (after the clash rule), shade 0 (dark) .. 5 (light), as 0x00RRGGBB.
+ * Valid after team_colors_apply, or after team_colors_choose. */
+uint32_t team_side_color(int side, int shade);
+void team_colors_choose(int team0, int team1);
+
+/* Black or white, whichever reads better on `bg`. */
+uint32_t team_text_color(uint32_t bg);

@@ -66,8 +66,11 @@ void pic_blit(const Picture *pic, int src_x, int dst_x, int w) {
   if (dst_x + w > g_fb.width) w = g_fb.width - dst_x;
   if (w <= 0) return;
   int h = pic->h < VID_H ? pic->h : VID_H;
-  for (int y = 0; y < h; y++)
-    memcpy(&g_fb.pixels[y * g_fb.width + dst_x], &pic->pixels[y * pic->w + src_x], (size_t)w);
+  for (int y = 0; y < h; y++) {
+    const uint8_t *src = &pic->pixels[y * pic->w + src_x];
+    int d = y * g_fb.width + dst_x;
+    for (int x = 0; x < w; x++) fb_set(d + x, src[x]);
+  }
 }
 
 bool bank_load(SpriteBank *bank, const char *path) {
@@ -118,9 +121,14 @@ void sprite_draw_ex(const Sprite *s, int x, int y, bool flip_x) {
   sprite_blit(s, left, y - s->hot_y, flip_x, NULL, 0, 0, g_fb.width, VID_H);
 }
 
+/* True colour: the palette sprite pixels are resolved with (NULL = the current palette). */
+static const uint32_t *s_sprite_pal;
+void sprite_set_palette(const uint32_t *pal) { s_sprite_pal = pal; }
+
 void sprite_blit(const Sprite *s, int left, int top, bool flip_x, const uint8_t *remap,
                  int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
   if (!s) return;
+  const uint32_t *pal = s_sprite_pal ? s_sprite_pal : g_fb.palette;
   if (clip_x0 < 0) clip_x0 = 0;
   if (clip_y0 < 0) clip_y0 = 0;
   if (clip_x1 > g_fb.width) clip_x1 = g_fb.width;
@@ -132,8 +140,10 @@ void sprite_blit(const Sprite *s, int left, int top, bool flip_x, const uint8_t 
 #define PUT(cx, row, c)                                                          \
   do {                                                                           \
     int px_ = base + dx * (cx), py_ = top + (row);                               \
-    if (px_ >= clip_x0 && px_ < clip_x1 && py_ >= clip_y0 && py_ < clip_y1)      \
-      g_fb.pixels[py_ * g_fb.width + px_] = remap ? remap[(c)] : (c);            \
+    if (px_ >= clip_x0 && px_ < clip_x1 && py_ >= clip_y0 && py_ < clip_y1) {    \
+      uint8_t c_ = remap ? remap[(c)] : (c);                                     \
+      fb_set_rgb(py_ * g_fb.width + px_, c_, pal[c_]);                           \
+    }                                                                            \
   } while (0)
   if (s->flags & 0x8000) {
     for (int row = 0; row < s->h; row++) {
@@ -163,6 +173,9 @@ void pic_blit_rect(const Picture *pic, int src_x, int src_y, int dst_x, int dst_
   if (src_y + h > pic->h) h = pic->h - src_y;
   if (dst_y + h > VID_H) h = VID_H - dst_y;
   if (w <= 0 || h <= 0) return;
-  for (int y = 0; y < h; y++)
-    memcpy(&g_fb.pixels[(dst_y + y) * g_fb.width + dst_x], &pic->pixels[(src_y + y) * pic->w + src_x], (size_t)w);
+  for (int y = 0; y < h; y++) {
+    const uint8_t *src = &pic->pixels[(src_y + y) * pic->w + src_x];
+    int d = (dst_y + y) * g_fb.width + dst_x;
+    for (int x = 0; x < w; x++) fb_set(d + x, src[x]);
+  }
 }
