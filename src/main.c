@@ -36,20 +36,14 @@ static bool find_data_dir(const char *forced) {
   return false;
 }
 
-static void data_path(char *out, size_t size, const char *name) { SDL_snprintf(out, size, "%s%s", s_data_dir, name); }
-
-/* Jukebox until the game's own music cues are reimplemented. */
-static const char *k_tracks[] = {
-  "FACEOFF.MUS", "ANTHEM.MUS", "CHARGE1.MUS", "CHARGE4.MUS", "MARCH1.MUS",
-  "MARCH2.MUS", "FGT_INTR.MUS", "FGT_WIN.MUS", "FGT_LOST.MUS",
-  "HOCKEY.PMU", "COACH.PMU", "ROUND.PMU", "FIGHT.PMU", "VICTORY.PMU",
-};
-#define NUM_TRACKS ((int)(sizeof k_tracks / sizeof k_tracks[0]))
-
-static void play_track(int i) {
-  char path[1100];
-  data_path(path, sizeof path, k_tracks[i]);
-  if (music_play(path, false)) SDL_Log("music: %s", k_tracks[i]);
+/* SDL key -> the ASCII code the original's keyboard routine would return. 0 = not a game key. */
+static int key_to_ascii(SDL_Keycode k) {
+  if (k == SDLK_ESCAPE) return 27;
+  if (k == SDLK_RETURN || k == SDLK_KP_ENTER) return 13;
+  if (k == SDLK_BACKSPACE) return 8;
+  if (k == SDLK_TAB) return 9;
+  if (k >= 32 && k < 127) return (int)k;
+  return 0;
 }
 
 static void usage(void) {
@@ -71,14 +65,27 @@ static void usage(void) {
           "  --size WxH        headless: pretend display size for widescreen (default 1920x1080)\n"
           "  --narrow          4:3 only (no widescreen)\n"
           "  --screenshot P.bmp  headless: save the last frame\n"
-          "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...");
+          "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...\n"
+          "  --press F:KEY     headless: press KEY at frame F (KEY = a character, esc or enter); repeatable");
 }
 
+#define MAX_PRESSES 32
 typedef struct {
   bool headless, narrow;
   int frames, fps, out_w, out_h, shot_every;
   const char *screenshot;
+  int npress, press_frame[MAX_PRESSES], press_key[MAX_PRESSES];
 } RunConfig;
+
+static bool parse_press(RunConfig *rc, const char *s) {
+  int frame;
+  char key[16];
+  if (rc->npress >= MAX_PRESSES || sscanf(s, "%d:%15s", &frame, key) != 2) return false;
+  int k = !strcmp(key, "esc") ? 27 : !strcmp(key, "enter") ? 13 : !strcmp(key, "space") ? ' ' : (unsigned char)key[0];
+  rc->press_frame[rc->npress] = frame;
+  rc->press_key[rc->npress++] = k;
+  return true;
+}
 
 static void save_numbered(const char *path, int frame) {
   char buf[1200];
@@ -93,15 +100,17 @@ static int run_headless(const RunConfig *rc) {
   const double tick_seconds = 1.0 / GAME_TICK_HZ, frame_seconds = 1.0 / rc->fps;
   double accum = 0.0;
   int ticks = 0;
-  for (int f = 0; f < rc->frames; f++) {
+  for (int f = 0; f < rc->frames && !game_wants_exit(); f++) {
+    for (int p = 0; p < rc->npress; p++)
+      if (rc->press_frame[p] == f) { SDL_Log("headless: frame %d press %d (state %s)", f, rc->press_key[p], game_state_name()); game_key(rc->press_key[p]); }
     accum += frame_seconds;
     while (accum >= tick_seconds) { game_tick(); ticks++; accum -= tick_seconds; }
     game_render(accum / tick_seconds);
     if (rc->screenshot && rc->shot_every > 0 && f % rc->shot_every == 0) save_numbered(rc->screenshot, f);
     if (f + 1 < rc->frames) vid_present(); /* applies widescreen width for the next frame */
   }
-  SDL_Log("headless: %d frames at %d fps, %d ticks, framebuffer %dx%d, checksum %08x",
-          rc->frames, rc->fps, ticks, g_fb.width, VID_H, vid_checksum());
+  SDL_Log("headless: %d frames at %d fps, %d ticks, state %s, framebuffer %dx%d, checksum %08x",
+          rc->frames, rc->fps, ticks, game_state_name(), g_fb.width, VID_H, vid_checksum());
   if (rc->screenshot) {
     if (!vid_save_bmp(rc->screenshot)) return 1;
     SDL_Log("headless: saved %s", rc->screenshot);
@@ -124,6 +133,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--size") && next) { i++; if (sscanf(next, "%dx%d", &rc.out_w, &rc.out_h) != 2) { usage(); return 2; } }
     else if (!strcmp(a, "--screenshot") && next) rc.screenshot = argv[++i];
     else if (!strcmp(a, "--shot-every") && next) rc.shot_every = atoi(argv[++i]);
+    else if (!strcmp(a, "--press") && next) { if (!parse_press(&rc, argv[++i])) { usage(); return 2; } }
     else if (!strcmp(a, "--music") && next) {
       i++;
       if (!strcmp(next, "adlib")) mcfg.backend = MUSIC_ADLIB;
@@ -171,14 +181,12 @@ int main(int argc, char **argv) {
 
   if (!vid_init("Face Off!")) return 1;
   vid_set_widescreen(!rc.narrow);
+  if (!music_init(&mcfg)) SDL_Log("music: disabled");
   if (!game_init(s_data_dir)) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Face Off!", "Can't load the game's graphics (MAINRINK.PMC / PLAYERS.PMS).", NULL);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Face Off!", "Can't load the original game (FACEOFF.EXE or its graphics).", NULL);
+    music_shutdown();
     return 1;
   }
-
-  if (!music_init(&mcfg)) SDL_Log("music: disabled");
-  int track = 0;
-  play_track(track);
 
   const double tick_seconds = 1.0 / GAME_TICK_HZ;
   const double freq = (double)SDL_GetPerformanceFrequency();
@@ -186,18 +194,19 @@ int main(int argc, char **argv) {
   double accum = 0.0;
   bool running = true;
 
-  while (running) {
+  while (running && !game_wants_exit()) {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
       if (ev.type == SDL_EVENT_QUIT) running = false;
       if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
         switch (ev.key.key) {
-        case SDLK_ESCAPE: running = false; break;
         case SDLK_F11: vid_toggle_fullscreen(); break;
         case SDLK_F2: vid_set_widescreen(!vid_is_widescreen()); break;
-        case SDLK_M: track = (track + 1) % NUM_TRACKS; play_track(track); break;
-        case SDLK_N: music_stop(); break;
-        default: break;
+        default: {
+          int a = key_to_ascii(ev.key.key);
+          if (a) game_key(a);
+          break;
+        }
         }
       }
     }

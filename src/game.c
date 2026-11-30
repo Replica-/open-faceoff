@@ -1,95 +1,144 @@
-/* Test scene on the real assets: the 848-pixel MAINRINK playfield with a
- * camera that follows the puck, plus an animated skater. It exercises asset
- * loading, sprite drawing, widescreen (more rink is visible) and interpolated
- * rendering until real game logic replaces it. */
 #include "game.h"
 
 #include <SDL3/SDL.h>
-#include <math.h>
 
 #include "assets.h"
+#include "exe.h"
+#include "font.h"
+#include "intro.h"
+#include "music.h"
+#include "rinktest.h"
 #include "video.h"
 
-static Picture    s_rink;
-static SpriteBank s_players;
+typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_EXIT } GState;
 
-typedef struct { double x, y, vx, vy; } Body;
-static Body s_puck[2], s_skater[2]; /* [0] previous tick, [1] current */
-static int  s_tick;
+static char   s_dir[1024];
+static GState s_state, s_after_prompt;
+static int    s_demo_ticks;
+static bool   s_demo_loaded;
 
-/* Rough ice limits in rink-picture coordinates. */
-#define ICE_X0 40
-#define ICE_X1 808
-#define ICE_Y0 40
-#define ICE_Y1 190
+#define DEMO_SECONDS 30   /* stand-in demo length until the real match exists */
 
-/* Banks hold east-facing frames only; west is drawn mirrored. */
-static const char *k_skate_east[] = { "wea0", "wea1", "wea2", "wea3", "wea4", "wea5" };
+/* The game asks for NAME.MUS; some songs only ship packed as NAME.PMU. */
+static void play_song(const char *mus, bool loop) {
+  char path[1100];
+  SDL_snprintf(path, sizeof path, "%s%s", s_dir, mus);
+  if (SDL_GetPathInfo(path, NULL) && music_play(path, loop)) return;
+  size_t n = SDL_strlen(path);
+  if (n > 4) { SDL_strlcpy(path + n - 4, ".PMU", 5); music_play(path, loop); }
+}
+
+static void enter(GState st) {
+  if (s_state == G_TITLE && st != G_TITLE) intro_stop();
+  s_state = st;
+  switch (st) {
+  case G_TITLE:
+    if (!intro_start(s_dir)) { s_state = G_MENU; break; }
+    play_song("HOCKEY.MUS", true); /* 0dfe:0040: 85e4("HOCKEY.MUS") + cc22(song, loop=1) */
+    break;
+  case G_DEMO:
+    s_demo_ticks = 0;
+    if (!s_demo_loaded) s_demo_loaded = rinktest_init(s_dir);
+    if (!s_demo_loaded) s_state = G_MENU;
+    break;
+  default:
+    break;
+  }
+}
 
 bool game_init(const char *data_dir) {
+  SDL_strlcpy(s_dir, data_dir, sizeof s_dir);
   char path[1100];
-  SDL_snprintf(path, sizeof path, "%sMAINRINK.PMC", data_dir);
-  if (!pic_load(&s_rink, path)) return false;
-  SDL_snprintf(path, sizeof path, "%sPLAYERS.PMS", data_dir);
-  if (!bank_load(&s_players, path)) return false;
-  pic_apply_palette(&s_rink);
-  SDL_Log("assets: MAINRINK %dx%d, PLAYERS %d sprites", s_rink.w, s_rink.h, s_players.count);
-
-  s_puck[1] = (Body){ 424, 120, 9.0, 3.5 };
-  s_skater[1] = (Body){ 300, 150, 6.0, 0 };
-  s_puck[0] = s_puck[1];
-  s_skater[0] = s_skater[1];
-  return true;
+  SDL_snprintf(path, sizeof path, "%sFACEOFF.EXE", s_dir);
+  if (!exe_load(path)) return false;
+  s_state = G_EXIT; /* so enter() doesn't stop an intro that never started */
+  enter(G_TITLE);
+  return s_state != G_EXIT;
 }
 
 void game_shutdown(void) {
-  pic_free(&s_rink);
-  bank_free(&s_players);
+  if (s_state == G_TITLE) intro_stop();
+  if (s_demo_loaded) rinktest_shutdown();
+  s_demo_loaded = false;
+  exe_free();
+}
+
+bool game_wants_exit(void) { return s_state == G_EXIT; }
+
+const char *game_state_name(void) {
+  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "exit" };
+  return n[s_state];
+}
+
+void game_key(int ascii) {
+  switch (s_state) {
+  case G_TITLE: intro_key(ascii); break;
+  case G_DEMO: enter(G_MENU); break; /* any key leaves the demo (as on the title) */
+  case G_QUIT_PROMPT:
+    if (ascii == 'y' || ascii == 'Y') s_state = G_EXIT;
+    else enter(s_after_prompt);
+    break;
+  case G_MENU:
+    if (ascii == 27) { s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); }
+    break;
+  default: break;
+  }
 }
 
 void game_tick(void) {
-  s_tick++;
-  s_puck[0] = s_puck[1];
-  s_skater[0] = s_skater[1];
-
-  Body *p = &s_puck[1];
-  p->x += p->vx;
-  p->y += p->vy;
-  if (p->x < ICE_X0 || p->x > ICE_X1) { p->vx = -p->vx; p->x += 2 * p->vx; }
-  if (p->y < ICE_Y0 || p->y > ICE_Y1) { p->vy = -p->vy; p->y += 2 * p->vy; }
-
-  /* Skater chases the puck with limited acceleration, so he turns and stays near the camera. */
-  Body *s = &s_skater[1];
-  double dx = p->x - s->x, dy = p->y - s->y, d = sqrt(dx * dx + dy * dy);
-  if (d > 1) { s->vx += 1.2 * dx / d; s->vy += 1.2 * dy / d; }
-  double v = sqrt(s->vx * s->vx + s->vy * s->vy);
-  if (v > 7.5) { s->vx *= 7.5 / v; s->vy *= 7.5 / v; }
-  s->x += s->vx;
-  s->y += s->vy;
+  switch (s_state) {
+  case G_TITLE:
+    switch (intro_tick()) {
+    case INTRO_RUNNING: break;
+    case INTRO_TO_MENU: enter(G_MENU); break;
+    case INTRO_TO_DEMO: enter(G_DEMO); break;
+    case INTRO_TO_QUIT: s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); break;
+    }
+    break;
+  case G_DEMO:
+    rinktest_tick();
+    if (++s_demo_ticks > (int)(DEMO_SECONDS * GAME_TICK_HZ)) enter(G_TITLE);
+    break;
+  default: break;
+  }
 }
 
-static double lerp(double a, double b, double t) { return a + (b - a) * t; }
+/* Simple centred message box in the game's font, until the original dialog
+ * routine (0dfe:a6dc) is ported. */
+static void message_box(const char *text) {
+  int lines = 0, w = 0;
+  for (const char *s = text; *s; ) {
+    int lw = font_line_width(s);
+    if (lw > w) w = lw;
+    lines++;
+    while (*s && *s != '\n') s++;
+    if (*s) s++;
+  }
+  int bw = w + 16, bh = lines * 8 + 12;
+  int bx = VID_ORIGIN_X() + 160 - bw / 2, by = 100 - bh / 2;
+  vid_fill_rect(bx, by, bw, bh, 15);
+  vid_fill_rect(bx + 1, by + 1, bw - 2, bh - 2, 0);
+  font_set_color(15, FONT_TRANSPARENT);
+  int y = by + 6;
+  for (const char *s = text; *s; y += 8) {
+    font_draw_text(VID_ORIGIN_X() + 160 - font_line_width(s) / 2, y, s, -1);
+    while (*s && *s != '\n') s++;
+    if (*s) s++;
+  }
+}
 
 void game_render(double alpha) {
-  double px = lerp(s_puck[0].x, s_puck[1].x, alpha), py = lerp(s_puck[0].y, s_puck[1].y, alpha);
-  double sx = lerp(s_skater[0].x, s_skater[1].x, alpha), sy = lerp(s_skater[0].y, s_skater[1].y, alpha);
-
-  /* Camera follows the puck; the visible width is the framebuffer width. */
-  int view = g_fb.width;
-  int cam = (int)lround(px) - view / 2;
-  if (cam < 0) cam = 0;
-  if (cam > s_rink.w - view) cam = s_rink.w - view;
-
-  vid_clear(0);
-  pic_blit(&s_rink, cam, 0, view);
-
-  const Sprite *sk = bank_find(&s_players, k_skate_east[(s_tick / 2) % 6]);
-  const Sprite *puck = bank_find(&s_players, "puck");
-  bool west = s_skater[1].vx < 0;
-  int skx = (int)lround(sx) - cam, sky = (int)lround(sy);
-  int pkx = (int)lround(px) - cam, pky = (int)lround(py);
-
-  /* Painter's order by y. */
-  if (sky < pky) { sprite_draw_ex(sk, skx, sky, west); sprite_draw(puck, pkx, pky); }
-  else           { sprite_draw(puck, pkx, pky); sprite_draw_ex(sk, skx, sky, west); }
+  switch (s_state) {
+  case G_TITLE: intro_render(alpha); break;
+  case G_DEMO: rinktest_render(alpha); break;
+  case G_MENU:
+    vid_clear(0);
+    message_box("Main menu\n\n(not ported yet)\n\nEsc: quit");
+    break;
+  case G_QUIT_PROMPT:
+    vid_clear(0);
+    message_box(exe_ds_str(0x3c7c)); /* "Quit to DOS? (Y/N)" */
+    break;
+  case G_EXIT: break;
+  }
 }

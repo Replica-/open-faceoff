@@ -17,6 +17,10 @@ add_executable(faceoff
   src/main.c
   src/video.c
   src/game.c
+  src/rinktest.c
+  src/intro.c
+  src/exe.c
+  src/font.c
   src/lzhuf.c
   src/assets.c
   src/music.c

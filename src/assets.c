@@ -89,7 +89,7 @@ bool bank_load(SpriteBank *bank, const char *path) {
     Sprite *s = &bank->sprites[bank->count++];
     memcpy(s->name, e, 4);
     s->w = (int)u16(h); s->h = (int)u16(h + 2);
-    s->hot_x = (int)u16(h + 4); s->hot_y = (int)u16(h + 6);
+    s->hot_x = (int16_t)u16(h + 4); s->hot_y = (int16_t)u16(h + 6); /* signed: logo slices use negative hotspots */
     s->unk8 = (uint16_t)u16(h + 8); s->flags = (uint16_t)u16(h + 10);
     s->data = h + 14;
   }

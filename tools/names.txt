@@ -1,0 +1,26 @@
+# Names for tools/disasm.py.  SEG:OFF name   or   DS:OFF name   (# comments)
+# Segments are relative to the unpacked image (build/exe/FACEOFF.EXE).
+
+0000:c45e  main
+0dfe:7442  load_picture            # (name) -> far ptr; "%s.%s" with mode extension, LZHUF via load_packed
+0dfe:b314  blit_picture            # (pic far, dest far) via per-mode table DS:297c
+0dfe:b34b  blit_picture_scrolled   # adds scroll x DS:6022
+0dfe:d64a  load_packed             # (name, sink far fn)
+0dfe:de04  bfile_open
+0dfe:de6f  bfile_close
+0dfe:ded3  bfile_getbyte
+0dfe:df5f  bfile_getword
+0dfe:e257  lzhuf_decode            # (getbyte far fn, putbyte far fn)
+0dfe:e1a5  lzhuf_decode_loop
+0dfe:e0e6  lzhuf_decode_char
+0dfe:e13d  lzhuf_decode_position
+0dfe:e089  lzhuf_start_huff
+0dfe:e029  lzhuf_update
+0dfe:e00c  lzhuf_refill
+0dfe:c6e0  sprite_clip
+0dfe:6fba  fatal_out_of_memory?    # called when load_picture returns NULL
+
+DS:5cb0  g_video_mode              # BIOS mode: 4 CGA, 0x0d EGA, 0x13 MCGA, 9 Tandy
+DS:5cb2  g_video_index             # 2*index into per-mode tables (MCGA = 6)
+DS:1936  g_bfile_handle
+DS:6022  g_scroll_x

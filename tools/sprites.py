@@ -36,7 +36,7 @@ def parse_bank(data):
 
 def decode_sprite(data, p):
     """Return dict with w, h, hot, unk8, flags and pixels (list, None = transparent)."""
-    w, h, hx, hy, unk8, flags, length = struct.unpack_from("<7H", data, p)
+    w, h, hx, hy, unk8, flags, length = struct.unpack_from("<HHhhHHH", data, p)  # hotspot is signed
     s = p + 14
     end = s + length
     px = [None] * (w * h)
