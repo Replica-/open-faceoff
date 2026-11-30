@@ -20,13 +20,13 @@ and [docs/match.md](docs/match.md)):
   periods. Keyboard controls are the original's (Kb1: arrows/Home/End/PgUp/PgDn + Ins/Enter, Kb2: QWE/AD/ZXC + S/Space).
 - The game's window, menu, prompt and 8×8 text systems, read from the original EXE's tables at runtime.
 
-Port extras: per-team jersey colours, widescreen (the rink view widens up to 21:9), and smooth
+Port extras: true-colour rendering with per-team jersey, scoreboard and box-score colours, widescreen (the rink view widens up to 21:9), and smooth
 rendering at up to 60 fps (the original updates the match only about 9 times a second; the port
 keeps that rate and interpolates between steps).
 
 Also ported: **League Play** (seasons, schedule, playoffs, standings, GM functions; files saved like the original), **Game Options** (saved to GPARMS.BIN), the pre-game and coach menus with Modify Lines, **gamepads** (up to 2, as the original's joysticks; Adjust Joystick), and the PC-speaker **sound effects** (`--sfx none` to mute).
 
-**Still in progress:** Playbook, the league Trade/Move/Retire/Coach Functions screens.
+Everything the original game offers is ported, including the Playbook editor and the league Trade/Move/Retire/Coach Functions. Not verified yet: a side-by-side match comparison with the original in DOSBox (see [docs/testing.md](docs/testing.md)).
 
 Tests: `python tools/regress.py` (headless baseline, 20 scenarios; see [docs/testing.md](docs/testing.md)).
 
