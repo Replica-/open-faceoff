@@ -11,7 +11,7 @@
 
 bool game_init(const char *data_dir); /* data_dir ends with a path separator */
 void game_shutdown(void);
-void game_key(int ascii);          /* a key press, as ASCII (27 = Esc, 13 = Enter) */
+void game_key(int key);            /* a key press as a BIOS keyboard word (scancode << 8 | ASCII), see ui.h */
 void game_tick(void);              /* advance one fixed simulation step */
 void game_render(double alpha);    /* alpha in [0,1): fraction of the way to the next tick */
 bool game_wants_exit(void);

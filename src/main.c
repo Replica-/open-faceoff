@@ -7,6 +7,7 @@
 #include "game.h"
 #include "midi_out.h"
 #include "music.h"
+#include "ui.h"
 #include "video.h"
 
 static char s_data_dir[1024];
@@ -36,14 +37,39 @@ static bool find_data_dir(const char *forced) {
   return false;
 }
 
-/* SDL key -> the ASCII code the original's keyboard routine would return. 0 = not a game key. */
-static int key_to_ascii(SDL_Keycode k) {
-  if (k == SDLK_ESCAPE) return 27;
-  if (k == SDLK_RETURN || k == SDLK_KP_ENTER) return 13;
-  if (k == SDLK_BACKSPACE) return 8;
-  if (k == SDLK_TAB) return 9;
-  if (k >= 32 && k < 127) return (int)k;
+/* SDL key -> the BIOS keyboard word (scancode << 8 | ASCII) the original reads
+ * through INT 16h. 0 = not a game key. */
+static int key_to_bios(SDL_Keycode k, SDL_Keymod mod) {
+  switch (k) {
+  case SDLK_ESCAPE: return KEY_ESC;
+  case SDLK_RETURN: case SDLK_KP_ENTER: return (mod & SDL_KMOD_CTRL) ? 0x1c0a : KEY_ENTER;
+  case SDLK_BACKSPACE: return KEY_BKSP;
+  case SDLK_TAB: return 0x0f09;
+  case SDLK_UP: return KEY_UP;
+  case SDLK_DOWN: return KEY_DOWN;
+  case SDLK_LEFT: return KEY_LEFT;
+  case SDLK_RIGHT: return KEY_RIGHT;
+  case SDLK_DELETE: return KEY_DEL;
+  case SDLK_KP_MINUS: return 0x4a2d;
+  case SDLK_KP_PLUS: return 0x4e2b;
+  default: break;
+  }
+  if (k >= 32 && k < 127) {
+    int c = (int)k;
+    if ((mod & SDL_KMOD_SHIFT) && c >= 'a' && c <= 'z') c -= 32;
+    return c;
+  }
   return 0;
+}
+
+static int key_by_name(const char *s) {
+  static const struct { const char *name; int key; } names[] = {
+    { "esc", KEY_ESC }, { "enter", KEY_ENTER }, { "space", ' ' }, { "up", KEY_UP }, { "down", KEY_DOWN },
+    { "left", KEY_LEFT }, { "right", KEY_RIGHT }, { "bksp", KEY_BKSP }, { "del", KEY_DEL },
+  };
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (!strcmp(s, names[i].name)) return names[i].key;
+  return (unsigned char)s[0];
 }
 
 static void usage(void) {
@@ -66,7 +92,8 @@ static void usage(void) {
           "  --narrow          4:3 only (no widescreen)\n"
           "  --screenshot P.bmp  headless: save the last frame\n"
           "  --shot-every K    headless: also save every K-th frame as P_0000.bmp ...\n"
-          "  --press F:KEY     headless: press KEY at frame F (KEY = a character, esc or enter); repeatable");
+          "  --press F:KEY     headless: press KEY at frame F (a character, or esc enter space up down\n"
+          "                    left right bksp del); repeatable");
 }
 
 #define MAX_PRESSES 32
@@ -81,9 +108,8 @@ static bool parse_press(RunConfig *rc, const char *s) {
   int frame;
   char key[16];
   if (rc->npress >= MAX_PRESSES || sscanf(s, "%d:%15s", &frame, key) != 2) return false;
-  int k = !strcmp(key, "esc") ? 27 : !strcmp(key, "enter") ? 13 : !strcmp(key, "space") ? ' ' : (unsigned char)key[0];
   rc->press_frame[rc->npress] = frame;
-  rc->press_key[rc->npress++] = k;
+  rc->press_key[rc->npress++] = key_by_name(key);
   return true;
 }
 
@@ -203,7 +229,7 @@ int main(int argc, char **argv) {
         case SDLK_F11: vid_toggle_fullscreen(); break;
         case SDLK_F2: vid_set_widescreen(!vid_is_widescreen()); break;
         default: {
-          int a = key_to_ascii(ev.key.key);
+          int a = key_to_bios(ev.key.key, ev.key.mod);
           if (a) game_key(a);
           break;
         }
