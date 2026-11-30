@@ -42,6 +42,7 @@ static void data_path(char *out, size_t size, const char *name) { SDL_snprintf(o
 static const char *k_tracks[] = {
   "FACEOFF.MUS", "ANTHEM.MUS", "CHARGE1.MUS", "CHARGE4.MUS", "MARCH1.MUS",
   "MARCH2.MUS", "FGT_INTR.MUS", "FGT_WIN.MUS", "FGT_LOST.MUS",
+  "HOCKEY.PMU", "COACH.PMU", "ROUND.PMU", "FIGHT.PMU", "VICTORY.PMU",
 };
 #define NUM_TRACKS ((int)(sizeof k_tracks / sizeof k_tracks[0]))
 

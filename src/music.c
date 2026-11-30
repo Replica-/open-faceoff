@@ -4,8 +4,21 @@
 #include <math.h>
 #include <string.h>
 
+#include "lzhuf.h"
 #include "midi_file.h"
 #include "midi_out.h"
+
+/* .MUS is plain MIDI; .PMU is LZHUF-packed MIDI. */
+static bool load_song(MidiFile *mf, const char *path) {
+  size_t len = SDL_strlen(path);
+  if (len >= 4 && !SDL_strcasecmp(path + len - 4, ".PMU")) {
+    size_t n = 0;
+    uint8_t *buf = lzhuf_load_file(path, &n);
+    if (!buf) { SDL_Log("music: can't unpack %s", path); SDL_zerop(mf); return false; }
+    return midifile_load_mem(mf, buf, n, path);
+  }
+  return midifile_load(mf, path);
+}
 
 /* MT-32 preset timbre (group A = 0..63, group B = 64..127) -> nearest General MIDI program. */
 static const uint8_t k_mt32_to_gm[128] = {
@@ -239,7 +252,7 @@ void music_shutdown(void) {
 bool music_play(const char *path, bool loop) {
   if (!s_have_out) return false;
   MidiFile mf;
-  if (!midifile_load(&mf, path)) return false;
+  if (!load_song(&mf, path)) return false;
   SDL_LockMutex(s_lock);
   all_notes_off();
   midifile_free(&s_seq.file);
@@ -262,7 +275,7 @@ void music_stop(void) {
 bool music_render_wav(const char *song, const char *wav_path, int adl_bank) {
   if (s_have_out) return false;
   MidiFile mf;
-  if (!midifile_load(&mf, song)) return false;
+  if (!load_song(&mf, song)) return false;
   if (!midiout_open_adlmidi(&s_out, adl_bank, 48000)) { midifile_free(&mf); return false; }
   s_have_out = true;
   s_seq = (Sequencer){ .file = mf, .playing = true };

@@ -5,7 +5,9 @@
 - `*.MUS`: nine short Standard MIDI files (format 0, 96 ticks/quarter). They're stadium organ
   cues: ANTHEM, CHARGE1, CHARGE4, FACEOFF (title), MARCH1/2, and the fight cues FGT_INTR/WIN/LOST.
 - `*.PMU`: five longer songs (COACH, FIGHT, HOCKEY, ROUND, VICTORY), stored as LZHUF-packed MIDI.
-  The EXE also refers to `VICTORY.MUS`, which isn't shipped.
+  They're full arrangements from 13 to 54 seconds long, using up to 8 MT-32 parts plus drums on
+  channel 10. The player unpacks them with `src/lzhuf.c`. The EXE also refers to `VICTORY.MUS`,
+  which isn't shipped.
 - The music is written for a **Roland MT-32**. Every file starts with SysEx:
   - `41 10 16 12 10 00 01 ...`: system area (partial reserve).
   - `41 10 16 12 03 00 p0 ...`: patch temp for parts 1-8 (timbre group/number, key shift, level, pan).
@@ -39,7 +41,5 @@
 
 ## Not done yet
 
-- `.PMU` playback: it needs the LZHUF decoder in C. `midifile_load_mem()` is ready for the
-  decompressed buffer.
 - When each song plays (and whether it loops) depends on game logic that isn't reimplemented yet.
   For now the shell is a jukebox: `M` plays the next track, `N` stops.
