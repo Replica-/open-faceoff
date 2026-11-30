@@ -95,3 +95,93 @@ DS:ae0a  g_teams                   # GTEAMS.BIN, 20 x 0x41
 DS:b322  g_team_cursor
 DS:ba5c  g_team_selected
 0000:0000  state_match
+
+# match (docs/match.md)
+0000:c5e1  timer_isr               # also steps the match sim via DS:5b02 += DS:5b04
+0000:c77a  set_sim_rate            # DS:5b04 = DS:0e00[DS:08ee]
+0000:ca64  gparms_load             # GPARMS.BIN -> DS:08ee
+0000:02e6  match_sim_tick          # called from timer_isr when DS:0042 set; sets DS:a646
+0000:0418  sim_phase_dispatch      # jump table 0000:0660 on DS:565c
+0000:0a5c  period_clock_init
+0000:0abe  period_clock_tick
+0000:8916  period_end_check        # sets DS:9a78 |= 0x40 on game over
+0000:0ece  camera_target_update
+0000:1a58  camera_scroll_update
+0000:09d2  world_to_rink_x         # (x, y) -> x*(0x490-y/16)/0x2192 + 0x1a8
+0000:0a22  world_to_rink_y         # (y) -> 0x77 - (y/16 + y/128)
+0000:980e  snapshot_state          # copy DS:53d6..565d -> DS:565e
+0000:06c2  match_render
+0000:20a2  draw_rink_sprites       # depth-sorted players + puck
+0000:244a  puck_draw_pos
+0000:8f60  player_sprite_frame
+0000:2512  team_color_remap        # DS:6030 -> LUT DS:994c
+0000:0e2e  rink_messages_draw
+0000:0d3a  rink_messages_clear
+0000:0b5e  scoreboard_draw
+0000:1066  hud_panels_draw
+0000:528e  match_keyboard          # F1/F2, Ctrl+P, Ctrl+Q, Space, play hotkeys
+0000:5530  next_line
+0000:7632  call_play               # "Play: %s"
+0000:5b74  match_load_assets
+0000:5c4c  load_players_bank
+0000:60a6  load_shotcam
+0000:6138  load_mainrink
+0000:627c  fight_intro
+0000:a968  fight_start             # phase 7
+0000:7276  faceoff_setup           # phase 1
+0000:937c  faceoff_start           # phase 2
+0000:25da  team_ai_update          # (team)
+0000:3364  player_ai_orders        # jump table 0000:365c on +0x20
+0000:899c  referee_update
+0000:98e4  players_update          # 13 records at DS:53fd, handlers DS:262e
+0000:9c89  player_turn
+0000:9d9f  player_move
+0000:a6c2  human_control           # (n) far wrapper, player ptr DS:0a0c[n]
+0000:a6d9  human_control_player
+0000:b112  puck_update
+0000:b8e3  penalty_called          # al = infraction | 0x40 penalty | 0x80 major
+0000:b97a  referee_whistle         # (msg) far wrapper of b962; text DS:04b0[msg]
+0000:b985  goal_scored             # al = scoring team
+0000:c0de  shotcam_goalie_control
+0dfe:17d2  coach_menu
+0dfe:7084  key_event               # (scancode) -> DS:a8d8
+0dfe:b0d2  controllers_update      # ISR, 4 x 0x15 at DS:8e4c
+0dfe:afce  controller_read         # (n) -> copy at DS:5fc2, ptr DS:5fd4
+0dfe:b1e4  ctl_clear_press
+0dfe:b1f5  ctl_clear_release
+0dfe:b206  ctl_clear_dtap
+0dfe:b217  ctl_clear_events
+0dfe:c617  sprite_draw_at          # (sprite far, x, y)
+1c26:010d  joystick_buttons        # port 0x201
+1c26:1e7c  lmul
+1c26:1de0  ldiv
+1c26:1d12  rand
+
+DS:0042  g_sim_enabled
+DS:a646  g_sim_frame_ready
+DS:baa0  g_match_exit
+DS:5b02  g_sim_accum
+DS:5b04  g_sim_rate
+DS:565c  g_phase
+DS:53d6  g_puck                    # x, y, vx, vy, z, vz
+DS:53f7  g_puck_owner
+DS:53fd  g_players                 # 13 x 0x2e
+DS:565e  g_snapshot
+DS:58e6  g_puck_carrier
+DS:5912  g_score                   # [2]
+DS:9355  g_period
+DS:8fb6  g_clock_seconds
+DS:bab4  g_clock_subticks
+DS:9a78  g_period_over_flags
+DS:9a8e  g_cam_x
+DS:a62c  g_cam_y
+DS:939c  g_cam_target_x
+DS:08ee  g_gparms
+DS:2974  g_controller_ptrs
+DS:8e4c  g_controllers
+DS:5fc2  g_ctl
+DS:5fd4  g_ctl_ptr
+DS:a8d8  g_keydown
+DS:b324  g_playbook                # 16 x 0x72
+DS:592c  g_penalty_time            # [12]
+DS:9db0  g_player_frames
