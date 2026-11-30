@@ -196,6 +196,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--narrow")) rc.narrow = true;
     else if (!strcmp(a, "--max-fps") && next) rc.max_fps = atoi(argv[++i]);
     else if (!strcmp(a, "--original-colors")) g_opt_team_colors = false;
+    else if (!strcmp(a, "--no-interp")) g_opt_interpolate = false;
     else if (!strcmp(a, "--frames") && next) rc.frames = atoi(argv[++i]);
     else if (!strcmp(a, "--fps") && next) rc.fps = atoi(argv[++i]) > 0 ? atoi(argv[i]) : 60;
     else if (!strcmp(a, "--size") && next) { i++; if (sscanf(next, "%dx%d", &rc.out_w, &rc.out_h) != 2) { usage(); return 2; } }

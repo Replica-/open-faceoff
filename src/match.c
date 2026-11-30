@@ -79,7 +79,10 @@ bool match_over(void) { return ds_u16(DS_MATCH_EXIT) != 0; }
 /* Progress from the current snapshot toward the next sim step, for interpolation. */
 static double sim_alpha(void) { return ds_u16(DS_SIM_ACC) / 65536.0; }
 
-void match_draw(void) { match_render(s_prev, sim_alpha()); }
+/* --no-interp: show each sim step as it is (like the original, ~9 frames a second in play). */
+bool g_opt_interpolate = true;
+
+void match_draw(void) { match_render(s_prev, g_opt_interpolate ? sim_alpha() : 1.0); }
 
 /* Debug: the sim state as text (headless --dump-players). */
 void match_dump(void) {

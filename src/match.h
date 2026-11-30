@@ -74,6 +74,7 @@ void match_begin(void);          /* after match_sim_setup: reset the timer emula
 void match_tick(void);           /* one 60 Hz game tick: emulated timer interrupts + snapshot */
 bool match_over(void);           /* DS:baa0 */
 void match_draw(void);           /* render with interpolation */
+extern bool g_opt_interpolate;   /* --no-interp turns it off */
 void match_sdl_key(int sdl_scancode, bool down); /* key matrix from SDL key events */
 void match_dump(void);           /* log the sim state (debug / headless tests) */
 
