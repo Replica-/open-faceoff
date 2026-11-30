@@ -22,6 +22,7 @@ add_executable(faceoff
   src/exe.c
   src/font.c
   src/ui.c
+  src/teamsel.c
   src/lzhuf.c
   src/assets.c
   src/music.c

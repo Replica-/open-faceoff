@@ -24,3 +24,74 @@ DS:5cb0  g_video_mode              # BIOS mode: 4 CGA, 0x0d EGA, 0x13 MCGA, 9 Ta
 DS:5cb2  g_video_index             # 2*index into per-mode tables (MCGA = 6)
 DS:1936  g_bfile_handle
 DS:6022  g_scroll_x
+
+# intro / timer
+0000:c578  timer_install           # PIT divisor 0x2000, INT 8 -> 0000:c5e1
+0000:caac  wait_ticks              # (n) game ticks
+0000:caaa  idle_nop
+0dfe:0008  state_title
+0dfe:0126  intro_wait_check        # returns 0 when BIOS deadline passed or key/button (skip flag DS:5b24)
+0dfe:01dc  intro_present
+0dfe:029a  intro_face
+0dfe:03c2  intro_logo
+0dfe:0676  intro_credits
+0dfe:06c4  credits_scroll
+0dfe:0830  credits_draw_line_centred
+DS:5b06  g_ticks                   # 60 Hz game tick (dword)
+DS:5b24  g_intro_skip
+DS:5ca8  g_bios_deadline           # dword, compared to 0040:006c
+DS:5cac  g_menu_timeout            # BIOS ticks
+DS:5cc1  g_demo_flag
+DS:baac  g_state                   # 0 title, 1 match, 2 quit prompt, 3 menu
+
+# menus / ui
+0dfe:08e8  state_menu
+0dfe:096a  main_menu_loop
+0dfe:0af8  menu_backdrop           # MAINRINK + MISC 'ghl ' banner
+0dfe:0ca4  copy_protection_quiz    # must return 0x61a5
+0dfe:7d70  menu_draw
+0dfe:7fce  menu_run
+0dfe:7f0c  menu_select
+0dfe:7f78  menu_draw_item
+0dfe:806c  menu_move
+0dfe:8226  menu_find_value
+0dfe:8a04  window_create           # (x, y, w, h, fill, border, shadow)
+0dfe:8aa2  window_close
+0dfe:8b2a  window_fill
+0dfe:8b78  window_frame
+0dfe:8bd0  window_shadow
+0dfe:8d08  window_cursor           # (x, y) relative; x=-2 centre
+0dfe:8ee8  input_get               # (flags) -> menu code
+0dfe:8f7a  input_poll
+0dfe:900e  input_keyboard
+0dfe:913a  input_joystick
+0dfe:980e  shade_rect
+0dfe:a6dc  yes_no_dialog
+0dfe:a6f6  yes_no_dialog_at
+0dfe:a760  prompt_box              # (cx, cy, text) -> window
+0dfe:bc46  text_cursor             # (x, y), -1 keeps
+0dfe:bc67  text_color              # (fg, bg), bg -1 transparent
+0dfe:bc96  text_puts
+0dfe:bcae  text_puts_centred
+0dfe:bcf8  text_putc
+0dfe:c2f4  set_clip_rows           # (top, bottom) -> DS:603e / 6040
+0dfe:7020  kbhit
+0dfe:7042  getkey
+DS:1918  g_line_height
+DS:1920  g_text_fg
+DS:1922  g_text_bg
+DS:2ae4  g_font8x8
+DS:603e  g_clip_top
+DS:6040  g_clip_bottom
+
+# exhibition
+0dfe:0a1e  exhibition_setup
+0dfe:0e76  league_table_screen     # (mode, exhibition)
+0dfe:1038  league_table_row
+0dfe:1174  team_picker
+0dfe:1242  team_picker_move
+DS:8f8   g_team_pick               # [2]
+DS:ae0a  g_teams                   # GTEAMS.BIN, 20 x 0x41
+DS:b322  g_team_cursor
+DS:ba5c  g_team_selected
+0000:0000  state_match

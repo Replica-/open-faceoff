@@ -65,6 +65,30 @@ void ui_window(int x, int y, int w, int h, int fill, int border, bool shadow) {
   }
 }
 
+void ui_prompt(int cx, int cy, const char *text) {
+  int newlines = 0, maxlen = 0, len = 0;
+  for (const char *s = text; *s; s++) {
+    if (*s == '\n') { newlines++; len = 0; }
+    else if (*s != '\r' && ++len > maxlen) maxlen = len;
+  }
+  int h = newlines * 8 + 20, w = maxlen * 8 + 24;
+  int x = cx - w / 2, y = cy - h / 2;
+  if (x + w > 320) x -= x + w - 320;     /* clamp to the clip window (DS:603a..6040) */
+  if (y + h > VID_H) y -= y + h - VID_H;
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  cx = x + w / 2;
+  cy = y + h / 2;
+  ui_window(x, y, w, h, 3, 1, true);    /* 8a04(x, y, w, h, 3, 1, 1) */
+  font_set_color(0, FONT_TRANSPARENT);  /* bc67(0, -1) */
+  int ty = cy - newlines * 8 / 2 - 4;
+  for (const char *s = text; *s; ty += 8) {
+    font_draw_text(VID_ORIGIN_X() + cx - font_line_width(s) / 2, ty, s, -1); /* bcae: centred */
+    while (*s && *s != '\n') s++;
+    if (*s) s++;
+  }
+}
+
 void menu_open(Menu *m, unsigned def) {
   memset(m, 0, sizeof *m);
   m->def = def;

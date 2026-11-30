@@ -26,6 +26,10 @@ int ui_key_code(int key, int flags); /* flags: 1 = space is a character, 8 = upp
 /* A framed box: fill colour, 1-px frame inset 3 px in `border`, optional drop shadow. */
 void ui_window(int x, int y, int w, int h, int fill, int border, bool shadow);
 
+/* 0dfe:a760: a box centred on (cx, cy) sized to fit `text` (lines split by '\n'),
+ * fill 3, frame 1, shadow, text in colour 0 centred line by line. */
+void ui_prompt(int cx, int cy, const char *text);
+
 /* Menu definition read from the EXE's DS: u8 count, u8 current, u16 x, y, window, then
  * count x { u16 value, u16 text } from +8. */
 typedef struct {

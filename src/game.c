@@ -8,10 +8,12 @@
 #include "intro.h"
 #include "music.h"
 #include "rinktest.h"
+#include "teamsel.h"
 #include "ui.h"
 #include "video.h"
 
-typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_EXIT } GState;
+typedef enum { G_TITLE, G_DEMO, G_QUIT_PROMPT, G_MENU, G_TEAMSEL, G_EXIT } GState;
+static bool s_teams_loaded;
 
 static char   s_dir[1024];
 static GState s_state, s_after_prompt;
@@ -82,6 +84,13 @@ static void enter(GState st) {
     s_notice = NULL;
     menu_reset_timeout();
     break;
+  case G_TEAMSEL:
+    if (!s_teams_loaded) s_teams_loaded = teams_load(s_dir);
+    if (!s_teams_loaded) { s_state = G_MENU; s_notice = "Can't read GTEAMS.BIN"; break; }
+    teamsel_start();
+    s_menu_ticks = 0;
+    menu_reset_timeout();
+    break;
   default:
     break;
   }
@@ -108,7 +117,7 @@ void game_shutdown(void) {
 bool game_wants_exit(void) { return s_state == G_EXIT; }
 
 const char *game_state_name(void) {
-  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "exit" };
+  static const char *n[] = { "title", "demo", "quit-prompt", "menu", "teamsel", "exit" };
   return n[s_state];
 }
 
@@ -116,7 +125,7 @@ static void menu_result(int r) {
   switch (r) {
   case UI_TIMEOUT: enter(G_TITLE); break;                          /* 0dfe:09ee */
   case UI_ESC: s_after_prompt = G_MENU; enter(G_QUIT_PROMPT); break; /* 0dfe:09f8 */
-  case 0x80: s_notice = "Exhibition Game\n\nnot ported yet"; break;   /* 0dfe:0a1e */
+  case 0x80: enter(G_TEAMSEL); break;                              /* 0dfe:0a1e */
   case 0x81: s_notice = "League Play\n\nnot ported yet"; break;       /* 0dfe:498e */
   case 0x82: case UI_CTRL_ENTER: s_notice = "Adjust Joystick\n\nnot ported yet"; break; /* 0dfe:7a20 */
   default: break;
@@ -137,6 +146,22 @@ void game_key(int key) {
     menu_reset_timeout();
     if (s_notice) { s_notice = NULL; break; }
     menu_result(menu_key(&s_menu, key));
+    break;
+  case G_TEAMSEL:
+    menu_reset_timeout();
+    switch (teamsel_key(key)) {
+    case TEAMSEL_RUNNING: break;
+    case TEAMSEL_CANCEL: case TEAMSEL_TIMEOUT: enter(G_MENU); break;
+    case TEAMSEL_DONE: {
+      /* State 1, the match (0000:0000), is not ported yet. */
+      static char msg[96];
+      SDL_snprintf(msg, sizeof msg, "%s vs. %s\n\nThe match is not\nported yet", team_name(teamsel_team(0)), team_name(teamsel_team(1)));
+      SDL_Log("teamsel: %s", msg);
+      enter(G_MENU);
+      s_notice = msg;
+      break;
+    }
+    }
     break;
   default: break;
   }
@@ -160,31 +185,16 @@ void game_tick(void) {
     s_menu_ticks++;
     if (bios_ticks(s_menu_ticks) >= s_menu_deadline) menu_result(UI_TIMEOUT);
     break;
+  case G_TEAMSEL:
+    s_menu_ticks++;
+    if (bios_ticks(s_menu_ticks) >= s_menu_deadline) enter(G_MENU); /* 1174 returns 1 -> 0a1e gives up */
+    break;
   default: break;
   }
 }
 
-/* Message box in the game's window style, until the original dialog (0dfe:a6dc) is ported. */
-static void message_box(const char *text) {
-  int lines = 0, w = 0;
-  for (const char *s = text; *s; ) {
-    int lw = font_line_width(s);
-    if (lw > w) w = lw;
-    lines++;
-    while (*s && *s != '\n') s++;
-    if (*s) s++;
-  }
-  int bw = w + 24, bh = lines * 8 + 16;
-  int bx = 160 - bw / 2, by = 100 - bh / 2;
-  ui_window(bx, by, bw, bh, 1, 3, true);
-  font_set_color(3, 1);
-  int y = by + 8;
-  for (const char *s = text; *s; y += 8) {
-    font_draw_text(VID_ORIGIN_X() + 160 - font_line_width(s) / 2, y, s, -1);
-    while (*s && *s != '\n') s++;
-    if (*s) s++;
-  }
-}
+/* Dialogs use the game's prompt box centred on screen (0dfe:a6dc -> a6f6 -> a760). */
+static void message_box(const char *text) { ui_prompt(160, 100, text); }
 
 /* 0dfe:0af8: the left end of MAINRINK as backdrop, the GHL banner on top. In widescreen
  * the rink continues to the right instead of black bars. */
@@ -206,7 +216,12 @@ void game_render(double alpha) {
     break;
   case G_QUIT_PROMPT:
     draw_menu_backdrop();
+    if (s_after_prompt == G_MENU) menu_draw(&s_menu, exe_ds_str(STR_SELECT));
     message_box(exe_ds_str(STR_QUIT));
+    break;
+  case G_TEAMSEL:
+    draw_menu_backdrop();
+    teamsel_draw();
     break;
   case G_EXIT: break;
   }
