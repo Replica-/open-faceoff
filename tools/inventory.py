@@ -1,7 +1,8 @@
 """List the original game's files with a first guess at each one's format.
 
 Most data files start with a 4-byte little-endian size (the size after
-unpacking) followed by compressed data. .MUS files are standard MIDI.
+unpacking) followed by LZHUF data; tools/unpack.py decodes them (see
+docs/formats.md). .MUS files are standard MIDI.
 
 usage: python tools/inventory.py [game_dir]
 """
