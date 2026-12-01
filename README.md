@@ -1,9 +1,27 @@
-# Face Off
+# open-faceoff
+
+[![build](https://github.com/Replica-/open-faceoff/actions/workflows/build.yml/badge.svg)](https://github.com/Replica-/open-faceoff/actions/workflows/build.yml)
 
 A portable source port of **FACE OFF!** (MindSpan Technologies / Gamestar, 1989), a DOS hockey game,
-with widescreen and high-frame-rate rendering.
+with widescreen, true-colour team jerseys and high-frame-rate rendering.
 
-The original game data is **not** in this repository. Put your own copy in `game/` (it is git-ignored).
+| | |
+|---|---|
+| ![Title](docs/screenshots/title.png) | ![Main menu](docs/screenshots/menu.png) |
+| ![Team selection](docs/screenshots/teamsel.png) | ![The match in 16:9](docs/screenshots/match.png) |
+| ![Shot cam close-up with team jerseys](docs/screenshots/shotcam.png) | ![A fight, with the F1 help hint](docs/screenshots/fight.png) |
+| ![Fight controls (F1)](docs/screenshots/fight-help.png) | |
+
+## Game files
+
+The original game data is **not** in this repository and is still copyrighted: you need your own copy
+of the DOS game. On start the port looks for the folder with `FACEOFF.EXE` in `--data DIR`, the
+current folder, a `game/` folder next to the executable, or the folder you picked last time. If it
+can't find one, it asks you to choose the folder and remembers it (in SDL's per-user preferences
+folder, `open-faceoff/faceoff/datadir.txt`).
+
+Windows builds come from [GitHub Actions](https://github.com/Replica-/open-faceoff/actions/workflows/build.yml)
+(the `open-faceoff-windows` artifact of the latest run).
 
 ## Status
 
@@ -20,7 +38,9 @@ and [docs/match.md](docs/match.md)):
   periods. Keyboard controls are the original's (Kb1: arrows/Home/End/PgUp/PgDn + Ins/Enter, Kb2: QWE/AD/ZXC + S/Space).
 - The game's window, menu, prompt and 8×8 text systems, read from the original EXE's tables at runtime.
 
-Port extras: true-colour rendering with per-team jersey, scoreboard and box-score colours, widescreen (the rink view widens up to 21:9), and smooth
+Port extras: true-colour rendering with per-team jersey, scoreboard and box-score colours (also in
+the shot cam and fight close-ups), an **F1 fight-controls screen** during fights (it pauses the
+fight and explains guards, punches and headlocks), widescreen (the rink view widens up to 21:9), and smooth
 rendering at up to 60 fps (the original updates the match only about 9 times a second; the port
 keeps that rate and interpolates between steps).
 
@@ -42,14 +62,15 @@ Engine:
   own AdLib instruments. It can also play through a General MIDI bank, a Windows MIDI device, or a
   real or emulated MT-32. See [docs/music.md](docs/music.md).
 
-Keys: the original game's keys (arrows, Enter, Esc, ...). Port extras: `F12` widescreen on/off,
-`Alt+Enter` fullscreen. Options: `--max-fps N` (default 60), `--original-colors`, `--narrow`.
+Keys: the original game's keys (arrows, Enter, Esc, ...). Port extras: `F1` in a fight shows the
+fight controls, `F12` widescreen on/off, `Alt+Enter` fullscreen. Options: `--max-fps N` (default 60), `--original-colors`, `--narrow`.
 
 Options: `--music adlib|opl|midi|none`, `--midi-device N`, `--mt32`, `--list-midi`, `--opl-bank N`, `--data DIR`.
 
 ## Build (Windows, MSYS2 UCRT64)
 
-Needs `mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,sdl3,libadlmidi}`. In VS Code: **Ctrl+Shift+B** (Debug build), **F5** to debug.
+Needs `mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,sdl3,libadlmidi}` (the same set the CI build in
+`.github/workflows/build.yml` installs). In VS Code: **Ctrl+Shift+B** (Debug build), **F5** to debug.
 From a UCRT64 shell:
 
 ```sh
@@ -80,6 +101,7 @@ against the shipped `.BIN` files and the Python reference output).
 | `src/` | The port (C17 + SDL3) |
 | `tools/` | Python scripts for studying the original files |
 | `docs/` | Reverse-engineering notes |
+| `docs/screenshots/` | Screenshots for this page (headless captures) |
 | `game/` | Original DOS files (local only) |
 
 ## Original files

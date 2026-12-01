@@ -1,0 +1,46 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-libadlmidi
+
+      - name: Build
+        run: ./build.sh Release
+
+      - name: Package
+        run: |
+          mkdir -p dist/open-faceoff
+          cp build/release/faceoff.exe build/release/*.dll dist/open-faceoff/
+          cp README.md dist/open-faceoff/
+          cat > dist/open-faceoff/GAME-FILES.txt <<'EOF'
+          open-faceoff needs the original game files of FACE OFF! (1989, DOS).
+          They are not included. Start faceoff.exe and choose the folder that holds
+          FACEOFF.EXE when it asks, or put the files in a "game" folder next to it.
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-faceoff-windows
+          path: dist/open-faceoff
