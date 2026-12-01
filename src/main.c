@@ -16,11 +16,46 @@
 
 static char s_data_dir[1024];
 
+static bool has_game_files(const char *dir) {  /* dir ends with a separator */
+  char probe[1100];
+  SDL_snprintf(probe, sizeof probe, "%sFACEOFF.EXE", dir);
+  return SDL_GetPathInfo(probe, NULL);
+}
+
+/* The folder picked at the first start is remembered in the user's preferences folder. */
+static void saved_dir_file(char *out, size_t n) {
+  out[0] = 0;
+  char *pref = SDL_GetPrefPath("open-faceoff", "faceoff");
+  if (!pref) return;
+  SDL_snprintf(out, n, "%sdatadir.txt", pref);
+  SDL_free(pref);
+}
+
+static bool load_saved_dir(char *out, size_t n) {
+  char file[1100];
+  saved_dir_file(file, sizeof file);
+  if (!file[0]) return false;
+  size_t len = 0;
+  char *s = (char *)SDL_LoadFile(file, &len);
+  if (!s) return false;
+  while (len && (s[len - 1] == '\n' || s[len - 1] == '\r')) s[--len] = 0;
+  SDL_strlcpy(out, s, n);
+  SDL_free(s);
+  return out[0] != 0;
+}
+
+static void save_dir(const char *dir) {
+  char file[1100];
+  saved_dir_file(file, sizeof file);
+  if (file[0] && !SDL_SaveFile(file, dir, SDL_strlen(dir))) SDL_Log("can't save %s: %s", file, SDL_GetError());
+}
+
 /* The original files live in a folder holding FACEOFF.EXE: --data DIR, the
- * current directory, or a game/ folder next to (or above) the executable. */
+ * current directory, a game/ folder next to (or above) the executable, or the folder
+ * chosen at an earlier start. */
 static bool find_data_dir(const char *forced) {
   const char *base = SDL_GetBasePath();
-  char cand[6][1024];
+  char cand[7][1024];
   int n = 0;
   if (forced) SDL_snprintf(cand[n++], sizeof cand[0], "%s/", forced);
   SDL_snprintf(cand[n++], sizeof cand[0], "./");
@@ -29,16 +64,64 @@ static bool find_data_dir(const char *forced) {
     SDL_snprintf(cand[n++], sizeof cand[0], "%sgame/", base);
     SDL_snprintf(cand[n++], sizeof cand[0], "%s../../game/", base); /* build/<type>/faceoff.exe */
   }
+  if (!forced && load_saved_dir(cand[n], sizeof cand[0])) n++;
   for (int i = 0; i < n; i++) {
-    char probe[1100];
-    SDL_snprintf(probe, sizeof probe, "%sFACEOFF.EXE", cand[i]);
-    if (SDL_GetPathInfo(probe, NULL)) {
+    if (has_game_files(cand[i])) {
       SDL_strlcpy(s_data_dir, cand[i], sizeof s_data_dir);
       return true;
     }
     if (forced) break;
   }
   return false;
+}
+
+/* No game files found: ask for the folder (SDL's native folder picker), check it and
+ * remember it. Returns false when the player quits. */
+typedef struct { bool done; char path[1024]; } FolderPick;
+
+static void SDLCALL folder_picked(void *ud, const char *const *list, int filter) {
+  FolderPick *fp = (FolderPick *)ud;
+  (void)filter;
+  fp->path[0] = 0;
+  if (list && list[0]) SDL_strlcpy(fp->path, list[0], sizeof fp->path);
+  fp->done = true;
+}
+
+static bool prompt_data_dir(void) {
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return false;
+  const char *msg =
+    "Face Off! needs the original game files from the 1989 DOS game\n"
+    "(the folder with FACEOFF.EXE and its .PMC / .PMS / .MUS files).\n\n"
+    "Choose that folder now? It will be remembered.";
+  for (;;) {
+    const SDL_MessageBoxButtonData buttons[] = {
+      { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit" },
+      { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Choose folder..." },
+    };
+    const SDL_MessageBoxData box = { SDL_MESSAGEBOX_INFORMATION, NULL, "Face Off! - game files", msg,
+                                     2, buttons, NULL };
+    int hit = 0;
+    if (!SDL_ShowMessageBox(&box, &hit) || hit != 1) return false;
+    FolderPick fp = { 0 };
+    SDL_ShowOpenFolderDialog(folder_picked, &fp, NULL, NULL, false);
+    while (!fp.done) {
+      SDL_Event ev;
+      while (SDL_PollEvent(&ev)) if (ev.type == SDL_EVENT_QUIT) return false;
+      SDL_Delay(20);
+    }
+    if (!fp.path[0]) continue;                   /* cancelled: ask again */
+    char dir[1100];
+    size_t len = SDL_strlen(fp.path);
+    bool sep = len && (fp.path[len - 1] == '/' || fp.path[len - 1] == '\\');
+    SDL_snprintf(dir, sizeof dir, "%s%s", fp.path, sep ? "" : "/");
+    if (has_game_files(dir)) {
+      SDL_strlcpy(s_data_dir, dir, sizeof s_data_dir);
+      save_dir(dir);
+      return true;
+    }
+    msg = "That folder doesn't have FACEOFF.EXE.\n\n"
+          "Choose the folder of the original DOS game (with FACEOFF.EXE).";
+  }
 }
 
 /* SDL key -> the BIOS keyboard word (scancode << 8 | ASCII) the original reads
@@ -127,6 +210,7 @@ static bool parse_hold(RunConfig *rc, const char *s) {
     { "space", SDL_SCANCODE_SPACE }, { "bksp", SDL_SCANCODE_BACKSPACE }, { "tab", SDL_SCANCODE_TAB },
     { "lshift", SDL_SCANCODE_LSHIFT }, { "home", SDL_SCANCODE_HOME }, { "end", SDL_SCANCODE_END },
     { "pgup", SDL_SCANCODE_PAGEUP }, { "pgdn", SDL_SCANCODE_PAGEDOWN },
+    { "f1", SDL_SCANCODE_F1 }, { "f2", SDL_SCANCODE_F2 },
   };
   SDL_Scancode sc = SDL_SCANCODE_UNKNOWN;
   for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
@@ -236,10 +320,7 @@ int main(int argc, char **argv) {
 
   if (!find_data_dir(data_arg)) {
     if (rc.headless) { SDL_Log("can't find the original game files (FACEOFF.EXE); pass --data DIR"); return 1; }
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Face Off!",
-                             "Can't find the original game files (FACEOFF.EXE).\n"
-                             "Put them in a 'game' folder or pass --data DIR.", NULL);
-    return 1;
+    if (!prompt_data_dir()) return 1;              /* asks for the folder and remembers it */
   }
 
   if (rc.headless) {

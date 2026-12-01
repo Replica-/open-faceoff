@@ -5,10 +5,8 @@
  * helpers of the original (bp = player record, al/ah/cl in, CF out) become C
  * functions taking/returning those values.
  *
- * Not ported here (local stubs marked TODO): team AI (0000:25da, 3364, 3830),
- * sound effects (0dfe:bb80) and music (cc22), goalie pulling (598c, 5abe), penalty
- * assessment for a player (b90c with a player, i.e. 82fa/8500 for fouls).
- * Fights (8bae, a968, a9e5, 627c) are in match_fight.c, the shot cam (bc8f, c0de,
+ * Team AI (0000:25da, 3364, 3830) is in match_ai.c, goalie pulling (598c) in
+ * match_frame.c, sound effects in sfx.c. Fights (8bae, a968, a9e5, 627c) are in match_fight.c, the shot cam (bc8f, c0de,
  * be85, c2f5) in match_shotcam.c. */
 #include "match.h"
 #include "league.h"
@@ -706,6 +704,11 @@ static void f_0000_6cbc(void) {
    * that makes 97ec's "ax + ad32 + 0xbb92" a no-op, i.e. the check passed. */
   WW(0xad32, 0x446e);
   if (RB(DS_DEMO)) {
+    /* DS:04a4 lives for the whole run in the original; the port reloads DS for every
+     * match (ds_init), so the count is kept here and copied in and out. */
+    static int s_demo_count = -1;
+    if (s_demo_count < 0) s_demo_count = RB(0x04a4);
+    WB(0x04a4, (unsigned)s_demo_count);
     WB(0x04a4, RB(0x04a4) + 1);
     if (RSB(0x04a4) >= 3) {             /* every 3rd demo starts with a fight */
       WB(0x04a4, 0);
@@ -714,6 +717,7 @@ static void f_0000_6cbc(void) {
       WW(0x5924, 0x553f);
       WB(DS_PHASE, 7);
     }
+    s_demo_count = RB(0x04a4);
   }
 }
 
@@ -1198,12 +1202,91 @@ static void f_0000_b962(unsigned msg) {
 }
 static void f_0000_b97a(unsigned msg) { f_0000_b962(msg); }
 
-/* 0000:b90c penalty for a player (bp). Only the bp == 0 case (no player:
- * icing, offside, faceoff fouls) is reachable from ported code. */
+/* 0000:a8d6(from, to) (far) hand the controller of player index `from` (DS:0904[4]) to
+ * player index `to`; `from` becomes CPU (4). Player records by index: DS:0a0c[]. */
+static void f_0000_a8d6(unsigned from, unsigned to) {
+  unsigned k = 0;
+  while (k < 4 && RB(0x0904 + k) != (from & 0xff)) k++;
+  if (k == 4) return;
+  WB(0x0904 + k, to);
+  unsigned pf = RW(0x0a0c + 2 * (from & 0xff)), pt = RW(0x0a0c + 2 * (to & 0xff));
+  uint8_t al = RB(pf + 0x17);
+  WB(pt + 0x17, al);
+  WB(0x0900 + k, al);
+  WB(pf + 0x17, 4);
+}
+
+/* 0000:8500 penalty_box(p, t): p (or, for a goalie, a CPU skater of his team) sits t clock
+ * seconds. With two of the team already in the box, the shortest penalty ends and its time
+ * is added. t is capped by the period length (> 12 min: 300, > 5: 150, else 75). A human
+ * player hands his controller to a CPU skater first (a8d6); with nobody to take it the
+ * penalty isn't served. Adds the penalty minutes to the player's stats and DS:59ec. */
+static void f_0000_8500(unsigned p, unsigned t) {
+  unsigned start = RB(p + 0x1d) ? 6 : 0, cnt = 0, bi = start;
+  int16_t best = 0x7d00;
+  for (unsigned i = start; i < start + 6; i++) {
+    int16_t a = RSW(0x592c + 2 * i);
+    if (a == 0) continue;
+    cnt++;
+    if (a < best) { bi = i; best = a; }
+  }
+  if (cnt >= 2) {
+    WB(0x9a52, 1);
+    f_0000_8438(bi);
+    t = (t + (unsigned)best) & 0xffff;
+  }
+  int16_t max = RB(0x08f1) > 12 ? 0x12c : RB(0x08f1) > 5 ? 0x96 : 0x4b;
+  if ((int16_t)t > max) t = (unsigned)max;
+  unsigned team_slot1 = RB(p + 0x1d) ? 0x553f : 0x542b;  /* the team's records after the goalie */
+  bool ok = true;
+  if (RB(p + 0x22) == 0) {                       /* a goalie: a CPU skater serves it */
+    ok = false;
+    unsigned si = team_slot1;
+    for (unsigned cx = 1; cx < 6; cx++, si += PLAYER_SIZE)
+      if (RB(si) && !(RB(si + 0x27) & 0x0c) && RB(si + 0x17) == 4) { p = si; ok = true; break; }
+  }
+  if (RB(p + 0x17) < 4) {                        /* human: give the controller to a CPU skater */
+    ok = false;
+    unsigned si = team_slot1;
+    for (unsigned di = 1; di < 6; di++, si += PLAYER_SIZE)
+      if (RB(si) && !(RB(si + 0x27) & 0x0c) && RB(si + 0x17) == 4) {
+        f_0000_a8d6(RB(p + 0x1e), RB(si + 0x1e));
+        ok = true;
+        break;
+      }
+  }
+  if (!ok) return;
+  WB(p + 0x15, RB(p + 0x15) | 1);
+  WB(p + 0x27, RB(p + 0x27) | 4);
+  WB(p + 0x1f, 6);
+  WW(p + 0x0e, 0x500);
+  WW(p + 0x0c, RB(p + 0x1d) ? 0x00e0 : 0xff20);
+  WB(p + 0x21, 0x40);
+  WW(0x592c + 2 * RB(p + 0x1e), t);
+  unsigned s = f_0000_837e(p);
+  if (s) WW(s, RW(s) + (unsigned)(((int16_t)t + 0x3b) / 0x3c));
+  unsigned c = 0x59ec + RB(p + 0x23) + 0x14u * RB(p + 0x1d);
+  WB(c, RB(c) + 1);
+}
+
+/* 0000:b90c penalty for a player (bp): his number on the scoreboard (82fa), then the
+ * time: after a fight DS:594a, else by the infraction DS:598b (0x40 = penalty, 0x80 =
+ * major: DS:0ac6, minor: DS:0ac0; 3 words by period length >= 12 / >= 6 / shorter). */
 static void f_0000_b90c(unsigned p) {
   if (!p) return;
   f_0000_82fa(p);
-  /* TODO: penalty time DS:0ac0/0ac6 by DS:598b and the period length, 8500 box */
+  unsigned bx;
+  if (PHASE() == 9) bx = RW(0x594a);
+  else {
+    if (!(RB(0x598b) & 0x40)) return;
+    unsigned tbl = (RB(0x598b) & 0x80) ? 0x0ac6 : 0x0ac0;
+    int8_t cl = RSB(0x08f1);
+    if (cl < 12) tbl += 2;
+    if (cl < 6) tbl += 2;
+    bx = RW(tbl);
+  }
+  WW(0x5ab2, bx);
+  f_0000_8500(p, RW(0x5ab2));
 }
 
 /* 0000:b8e3 penalty_called(code, bp, di): message (code & 0x3f) + 2, stop play. */

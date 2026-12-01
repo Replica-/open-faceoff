@@ -56,26 +56,77 @@ static uint8_t phase(void) { return R8(DS_PHASE); }
 
 /* --- stubs for other subsystems ------------------------------------------ */
 
-/* TODO 0000:b562 (puck code): player bp takes the puck (owner, carrier, puck v = 0, ...). */
-/* TODO 0000:b752 (puck code): player bp loses the puck if he carries it. */
-static void f_0000_b752(unsigned bp) { (void)bp; }
-/* TODO 0000:b828 (penalties): checks when bp picks up the puck (phase 4). */
-static void f_0000_b828(unsigned bp) { (void)bp; }
-/* TODO 0000:bc5d (shot cam): leave the shot cam view if DS:53f9 == 1. */
-/* 0000:bc8f (shot cam start, bp = shooter) is in match_shotcam.c (match.h). */
-/* TODO 0000:b61a (shots): wrist shot / launch the puck from bp, al = 0 or 0x80. */
-/* TODO 0000:bb00 (shots): slap shot from bp. */
-/* TODO 0000:b8e3 penalty_called: bp = offender, di = 0, al = infraction | 0x40 (| 0x80 major). */
+/* 0000:b562 take the puck, b61a / bb00 shots, b8e3 penalty_called, bc5d shot cam off:
+ * match_sim.c (match.h). 0000:bc8f (shot cam start) is in match_shotcam.c. */
+
+/* 0000:b752 player bp loses the puck if he carries it: no carrier, loose puck, the
+ * skater's actions that need the puck (DS:25d1[action] != 0) back to 3. */
+static void f_0000_b752(unsigned bp) {
+  if (R8(0x53f7) == 0xff || bp != R16(DS_CARRIER)) return;
+  if (!(R8(bp + 0x15) & 0x20)) {
+    uint8_t a = R8(bp);
+    if (a == 0xff || R8(0x25d1 + a) != 0) W8(bp, 3);
+    a = R8(bp + 0x18);
+    if (a == 0xff || R8(0x25d1 + a) != 0) W8(bp + 0x18, 3);
+  }
+  W8(0x53f7, 0xff);
+  W16(DS_CARRIER, 0);
+  W8(0x595a, 1);
+  W8(0x5994, 0xff);
+  W16(DS_RECEIVER, 0);
+  W8(0xbab0, 0xff);
+  W8(0x5a14, 1);
+  W8(0x5a15, 0);
+  f_0000_bc5d();
+}
+
+/* 0000:b8ac skaters on the ice (record in use, not flagged +0x27 bit 2): al = team 0, ah = team 1 */
+static uint16_t f_0000_b8ac(void) {
+  uint8_t al = 0, ah = 0;
+  unsigned si = DS_PLAYERS;
+  for (unsigned cx = 12; cx; cx--, si += PLAYER_SIZE) {
+    if (cx == 6) { uint8_t t = al; al = ah; ah = t; }
+    if (R8(si) != 0 && !(R8(si + 0x27) & 4)) ah++;
+  }
+  return (uint16_t)(al | ah << 8);
+}
+
+/* 0000:b828 bp picks up the puck in live play: icing (DS:5989 == 2: the puck crossed the
+ * goal line from team DS:598a's half; called unless that team is short-handed), then an
+ * offside pass (the pass DS:58fa from DS:58f4 at x DS:58f6 crossed the red line to the
+ * other half, beyond the passer's blue line). Clears the icing state. */
+static void f_0000_b828(unsigned bp) {
+  if (phase() != 4 || R8(0x08f0) != 0) return;
+  if (R8(0x5989) == 2 && R8(bp + 0x1d) == R8(0x598a) && !(R8(bp + 0x15) & 0x20)) {
+    uint16_t ax = f_0000_b8ac();
+    if (R8(0x598a) != 1) ax = (uint16_t)(ax >> 8 | ax << 8);
+    if ((int8_t)(ax & 0xff) >= (int8_t)(ax >> 8)) { f_0000_b8e3(7, 0, 0); goto done; }
+  }
+  if (R16(0x58fa) != 0 && ((R16(0x53d6) ^ R16(0x58f6)) & 0x8000)) {
+    unsigned di = R16(0x58f4);
+    if (R8(di + 0x1d) == R8(bp + 0x1d)) {
+      int16_t bx = (int16_t)R16(0x58f6);
+      if (R8(di + 0x1d) == 0 ? bx < -0x386 : bx > 0x386) f_0000_b8e3(9, 0, 0);
+    }
+  }
+done:
+  W8(0x5989, 0);
+}
 /* 0000:c427 / c432 / c43d: sound effects (0dfe:bb80 with DS:0cec / 0d17 / 0d2b, sfx.c). */
 #include "sfx.h"
 static void f_0000_c427(void) { sfx_play(SFX_PUCK); }   /* stick on puck */
 static void f_0000_c432(void) { sfx_play(SFX_CHECK); }  /* player knocked down / falls */
 static void f_0000_c43d(void) { sfx_play(SFX_PICKUP); } /* puck picked up */
 /* 0000:8bae (start a fight between DS:5922 and DS:5924) is in match_fight.c (match.h). */
-/* TODO 0000:5530 next_line(team). */
-static void f_0000_5530(unsigned team) { match_frame_next_line(team); } /* ported in match_frame.c */
-/* TODO 0000:19e6(player): HUD panel update after switching the human skater (guess). */
-static void f_0000_19e6(unsigned bx) { (void)bx; }
+static void f_0000_5530(unsigned team) { match_frame_next_line(team); } /* 0000:5530 next_line: match_frame.c */
+/* 0000:19e6(player): the human switched skaters: the HUD panel shows "Select:" him
+ * (DS:a958[team], panel state DS:a97e[team] = 2, for DS:9a51 = 20 frames; match_hud.c). */
+static void f_0000_19e6(unsigned bx) {
+  unsigned team = R8(bx + 0x1d);
+  W8(0x9a51, 0x14);
+  W16(0xa958 + 2 * team, bx);
+  W8(0xa97e + team, 2);
+}
 
 /* --- math helpers (0dfe:af2c..afa9) ---------------------------------------- */
 

@@ -25,9 +25,10 @@
  * 0dfe:7a20 from joystick.c. The Playbook 0dfe:5a8a with its play editor 6146 is at the end
  * (playbook_*, also for League Play's Coach Functions).
  *
- * Not ported (TODO): the league
- * end of the match (733a, 0dfe:5614, 3fb8, stats saving), and the manual-quiz checksum that
- * 192e/1d34 fold into DS:a964 (the port keeps the value match_sim_setup sets). */
+ * The league end of the match (733a, 0dfe:5614, 3fb8, stats saving) is league_match_end()
+ * in league.c, called by game.c after the box score. Not ported (on purpose): the
+ * manual-quiz checksum that 192e/1d34 fold into DS:a964 (the port keeps the value
+ * match_sim_setup sets). Port extra: F1 during a fight shows the fight controls. */
 #include "match.h"
 
 #include <stdio.h>
@@ -284,6 +285,7 @@ typedef enum {
   M_LINES,          /* 4798 Modify Lines (roster cursor 285e) */
   M_JOYSTICK,       /* 7a20 Adjust Joystick (joystick.c) */
   M_PLAYBOOK,       /* 5a8a Playbook (playbook_*) */
+  M_FIGHT_HELP,     /* port extra: F1 in a fight, the fight controls (sim paused) */
 } Mode;
 
 typedef enum { THEN_COACH_TOP, THEN_COACH_MENU, THEN_SUB, THEN_OPTIONS } Then;
@@ -821,6 +823,64 @@ static void then(Then t) {
 /* input_get(8) as yes_no_dialog waits for it: any key with a code */
 static int prompt_code(int key) { return ui_key_code(key, 8); }
 
+/* --- port extra: fight help (F1 during a fight) ------------------------------------------ */
+
+/* The fight screen is up (view 2, FIGHT loaded by 627c) in a real match. */
+static bool fight_on_screen(void) {
+  return !RB(DS_DEMO) && RB(0x5681) == 2 && RB(0xad10) != 0 && RB(0xbab2) == 0 && PHASE() == 7;
+}
+
+/* From the fight sim (match_fight.c): moves 0/1 guard head/body (up/down), A + up = head
+ * punch (2), A = body punch (3), A held toward the other = grab (4 -> headlock 0x0d/0x0c);
+ * a head punch is blocked only by the head guard, a body punch only by the body guard, the
+ * grab by the head guard; in the headlock A punches (7); with the other down, A at his spot
+ * dives on him (0x0e) and A punches from on top (0x10). Hits only land up close. */
+static const char *const k_fight_help[] = {
+  "FIGHT CONTROLS",
+  "",
+  "Left / Right   move",
+  "Up             guard your head",
+  "Down           guard your body",
+  "Fire + Up      punch to the head",
+  "Fire           punch to the body",
+  "Hold Fire and",
+  "push toward    grab a headlock",
+  "",
+  "Head punches get past a body",
+  "guard, body punches past a head",
+  "guard. A head guard stops grabs.",
+  "Punches only land up close.",
+  "In a headlock: Fire to punch.",
+  "He's down: Fire on top of him",
+  "to jump on, then Fire to punch.",
+  "Keyboard: up-toward = head",
+  "punch, down-toward = body punch.",
+  "",
+  "Press any key to fight",
+};
+
+static void fight_help_draw(void) {
+  int n = (int)(sizeof k_fight_help / sizeof k_fight_help[0]);
+  int w = 34 * 8 + 16, h = n * 8 + 14;
+  int x = (320 - w) / 2, y = (VID_H - h) / 2;
+  ui_window(x, y, w, h, 3, 1, true);
+  font_set_color(0, FONT_TRANSPARENT);
+  for (int i = 0; i < n; i++) {
+    const char *s = k_fight_help[i];
+    int tx = i == 0 || i == n - 1 ? x + (w - font_line_width(s)) / 2 : x + 8;
+    font_draw_text(VID_ORIGIN_X() + tx, y + 7 + i * 8, s, -1);
+  }
+}
+
+static void fight_hint_draw(void) {
+  static const char hint[] = "F1: Help";
+  int w = font_line_width(hint) + 8;
+  int x = 320 - w - 2, y = 2;
+  vid_fill_rect(VID_ORIGIN_X() + x, y, w, 11, 3);
+  font_set_color(0, FONT_TRANSPARENT);
+  font_draw_text(VID_ORIGIN_X() + x + 4, y + 2, hint, -1);
+}
+
 /* --- 0000:528e, one key ------------------------------------------------------------------ */
 
 static void f_0000_528e_key(int key) {
@@ -834,6 +894,12 @@ static void f_0000_528e_key(int key) {
   int ascii = key & 0xff;
   if (ascii == 0) {
     int scan = (key >> 8) & 0xff;
+    if (scan == 0x3b && fight_on_screen()) {     /* port extra: F1 in a fight = its controls */
+      s_saved_sim = RB(DS_SIM_ENABLED);
+      WB(DS_SIM_ENABLED, 0);
+      s_mode = M_FIGHT_HELP;
+      return;
+    }
     if (scan == 0x3b) {                          /* F1: smooth / jump scrolling */
       if (RB(0x53f9) != 0) return;
       WB(0x0910, RB(0x0910) == 0);
@@ -896,6 +962,11 @@ void match_frame_key(int key) {
   switch (s_mode) {
   case M_NONE: f_0000_528e_key(key); break;
   case M_PAUSE_WAIT: if (!s_pending_key) s_pending_key = key; break; /* stays in the BIOS buffer */
+  case M_FIGHT_HELP:
+    if (prompt_code(key) == UI_NONE) break;
+    WB(DS_SIM_ENABLED, s_saved_sim);
+    s_mode = M_NONE;
+    break;
   case M_PAUSE:
     if (prompt_code(key) == UI_NONE) break;
     WW(0x5cac, 0x1554);
@@ -975,7 +1046,7 @@ static void match_end(void) {
   }
   WW(0x5cac, 0);
   s_mode = M_END_SUMMARY;                        /* 0dfe:1d22 box score, then state 3 */
-  /* league play (DS:add8 = 1/2): 733a, 0dfe:5614, menu_backdrop, 3fb8, stats: TODO */
+  /* league play (DS:add8 = 1/2): 733a, 0dfe:5614, 3fb8, stats: league_match_end (game.c) */
 }
 
 /* control goes back to the caller (state change): settings to GPARMS.BIN (ca84, main loop) */
@@ -1268,7 +1339,9 @@ static void sub_draw(void) {
 void match_frame_draw(void) {
   font_set_clip_rows(0, VID_H);
   switch (s_mode) {
-  case M_NONE: case M_PAUSE_WAIT: break;
+  case M_NONE: if (fight_on_screen()) fight_hint_draw(); break;
+  case M_PAUSE_WAIT: break;
+  case M_FIGHT_HELP: fight_help_draw(); break;
   case M_PAUSE: ui_prompt(160, 100, dstr(0x31a8)); break;
   case M_ABORT: ui_prompt(160, 100, dstr(0x317a)); break;
   case M_COACH:
