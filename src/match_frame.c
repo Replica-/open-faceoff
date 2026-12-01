@@ -25,7 +25,7 @@
  * 0dfe:7a20 from joystick.c. The Playbook 0dfe:5a8a with its play editor 6146 is at the end
  * (playbook_*, also for League Play's Coach Functions).
  *
- * Not ported (TODO): music other than COACH.MUS/VICTORY.MUS, the league
+ * Not ported (TODO): the league
  * end of the match (733a, 0dfe:5614, 3fb8, stats saving), and the manual-quiz checksum that
  * 192e/1d34 fold into DS:a964 (the port keeps the value match_sim_setup sets). */
 #include "match.h"
@@ -720,8 +720,10 @@ static void coach_done(int r) {
   WW(DS_SIM_STEP, RW(0x0e00 + 2u * RB(0x08ee)));  /* 0000:c77a */
   WW(0x5cac, 0x1554);
   s_mode = M_NONE;
-  song(NULL, false);  /* stand-in for the tune 7276 starts (music there is TODO) */
+  /* COACH.MUS ends here: on the period / time-out paths the faceoff setup 7276 (below,
+   * synchronously) stops it with its own forced tune; a queued stop would kill that tune. */
   if (s_reason == COACH_PREGAME) {               /* state_match 0070..007d */
+    song(NULL, false);
     f_0000_ca84();
     if (r <= 2) { WW(0xbaac, 3); s_result = MF_TO_MENU; }
     else s_result = MF_PREGAME_PLAY;

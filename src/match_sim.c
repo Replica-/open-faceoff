@@ -1522,7 +1522,7 @@ static bool f_0000_b7e1(unsigned side) {
 }
 
 /* 0000:87f2 goal stats: scorer/assists of team `t` (DS:58fc/5900/5904), the
- * conceding goalie's goals against; plus an organ tune (music TODO). */
+ * conceding goalie's goals against; plus an organ tune. */
 static void f_0000_87f2(unsigned t) {
   music_cc22(k_organ[msc_rand() & 3], false);  /* cc22(DS:adda[rand&3], 0): organ tune */
   unsigned sc = RW(0x58fc + 2 * t);
