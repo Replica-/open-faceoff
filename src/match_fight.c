@@ -41,6 +41,7 @@
 
 #include "assets.h"
 #include "music.h"
+#include "team_colors.h"
 #include "ui.h"
 #include "video.h"
 
@@ -600,14 +601,30 @@ bool match_fight_frame(void) {
 
 /* --- 0000:afce fight_draw (view 2) ------------------------------------------------ */
 
+/* Port extra (team_colors.c): each fighter's jersey palette; the fight sprites' jersey ramp
+ * is 0x16..0x1b. s_team_side is the side f_0000_2512 chose (-1 = none). */
+static uint32_t s_team_pal[2][256];
+static int s_team_side = -1;
+
 /* 0000:2512 team_color_remap (MCGA), as in match_render.c; in the fight view the colours
- * 0x16..0x1b are swapped with DS:008a[]. */
+ * 0x16..0x1b are swapped with DS:008a[]. Port extra: with team colours on, the team's
+ * jersey palette instead of the remap. */
 static void f_0000_2512(unsigned rec) {
   WB(0xbad8, 0);
   WW(0x6030, 0);
+  s_team_side = -1;
   if (RSB(rec + 0x17) < 4) WB(0xbad8, 1);
   uint8_t team = RB(rec + 0x1d);
   if (team >= 2) return;
+  if (g_opt_team_colors) {
+    team_colors_palette(team, 0x16, s_team_pal[team]);
+    /* the swap partners DS:008a[0x16..0x1b] (fa fb fc fd 26 27) are the other
+     * fighter's jersey ramp in these sprites */
+    for (unsigned c = 0x16; c < 0x1c; c++)
+      s_team_pal[team][RB(0x8a + c)] = team_side_color(team ^ 1, (int)(c - 0x16));
+    s_team_side = team;
+    return;
+  }
   if (RB(0x08fa + team) == 2) return;
   WW(0x6030, 0x994c);
   if (RB(0x5681) == 2) {
@@ -623,7 +640,7 @@ static void f_0000_2512(unsigned rec) {
 
 /* 0dfe:c62a on the 320x200 screen: left = x - hot_x (w - hot_x for a mirrored copy),
  * clamped to >= 0 and even; top = y - hot_y. */
-static void screen_frame(const Frame *f, int x, int y, unsigned remap_ds) {
+static void screen_frame(const Frame *f, int x, int y, unsigned remap_ds, int team_side) {
   if (!f || !f->spr) return;
   const Sprite *s = f->spr;
   int hot = f->mirrored ? s->w - s->hot_x : s->hot_x;
@@ -632,13 +649,15 @@ static void screen_frame(const Frame *f, int x, int y, unsigned remap_ds) {
   rx &= ~1;
   const uint8_t *remap = (remap_ds == 0x994c && (s->flags & 0x8000)) ? &g_ds[0x994c] : NULL;
   int ox = VID_ORIGIN_X();
+  if (team_side >= 0 && (s->flags & 0x8000)) sprite_set_palette(s_team_pal[team_side]);
   sprite_blit(s, ox + rx, y - s->hot_y, f->mirrored, remap, ox, 0, ox + VID_BASE_W, VID_H);
+  sprite_set_palette(NULL);
 }
 
 static uint16_t s_seen_frame;
 
 static void f_0000_afce(void) {
-  struct { unsigned idx, x, remap; uint8_t depth; } e[64];
+  struct { unsigned idx, x, remap; int team; uint8_t depth; } e[64];
   unsigned n = 0;
   if (RB(0x58e3) == 0) return;
   if (RW(0xbaa4) != s_seen_frame) {      /* once per drawn sim frame, as the original */
@@ -673,6 +692,7 @@ static void f_0000_afce(void) {
       e[n].depth = RB(0x2740 + al);
       e[n].idx = al + (f ? 0x22u : 0u);
       e[n].remap = RW(0x6030);
+      e[n].team = s_team_side;
       e[n].x = sx;
       n++;
     }
@@ -687,7 +707,7 @@ static void f_0000_afce(void) {
       if (bl == 0x80) continue;
       if (al == bl) {
         WW(0x6030, e[i].remap);
-        if (e[i].idx < (unsigned)s_num_frames) screen_frame(&s_frames[e[i].idx], (int)e[i].x, 0xaa, e[i].remap);
+        if (e[i].idx < (unsigned)s_num_frames) screen_frame(&s_frames[e[i].idx], (int)e[i].x, 0xaa, e[i].remap, e[i].team);
         e[i].depth = 0x80;
       } else if ((int8_t)bl < (int8_t)ah) {
         ah = bl;

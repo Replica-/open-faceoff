@@ -113,9 +113,9 @@ static bool start_match(bool demo) {
   }
   match_sim_set_data_dir(s_dir);
   memcpy(s_pre_parms, &g_ds[0x08ee], sizeof s_pre_parms);
+  music_stop();          /* before the setup: its first faceoff starts the anthem (0000:7276) */
   match_sim_setup();
   match_begin();
-  music_stop();
   return true;
 }
 

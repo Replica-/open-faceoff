@@ -47,6 +47,24 @@ static void f_0000_c427(void) { sound_fx(0x0cec); }               /* stick on pu
 static void f_0000_c453(void) { sound_fx(0x0d4a); }               /* goal horn */
 static void f_0000_c41c(void) { sound_fx(0x0d33); }               /* slap shot */
 
+/* 0000:cc22(song, force): with force, stop the current song first; then play the song unless
+ * one is still playing. These cues are short organ stings, so the port plays them once (a
+ * looped cue would keep the later, unforced ones from ever starting). The game asks for
+ * NAME.MUS; some songs only ship packed as NAME.PMU. */
+#include "music.h"
+#include <SDL3/SDL.h>
+static void music_cc22(const char *mus, bool force) {
+  if (force) music_stop();
+  else if (music_is_playing()) return;
+  char path[1100];
+  SDL_snprintf(path, sizeof path, "%s%s", match_sim_data_dir(), mus);
+  if (SDL_GetPathInfo(path, NULL) && music_play(path, false)) return;
+  size_t n = SDL_strlen(path);
+  if (n > 4) { SDL_strlcpy(path + n - 4, ".PMU", 5); music_play(path, false); }
+}
+/* DS:adda: the four organ tunes cc22 picks from with rand() & 3 (DS:03ee names) */
+static const char *const k_organ[4] = { "MARCH1.MUS", "CHARGE1.MUS", "CHARGE4.MUS", "MARCH2.MUS" };
+
 /* Fights (a968, a9e5: match_fight.c) and the shot cam (c0de, be85, c2f5: match_shotcam.c)
  * are in match.h. Glue to the static helpers of this file they use: */
 static void f_0000_83aa(void);
@@ -908,10 +926,10 @@ static void f_0000_7276(void) {
   WB(0x53f9, 0);
   WB(0x53fb, 1);
   f_0000_68e6();
-  /* music: cc22(DS:9350 far ptr, loop) = ANTHEM.MUS before the first faceoff of
-   * the game (DS:939f set and period 1), else one of the 4 organ tunes at
-   * DS:adda (MARCH1, CHARGE1, CHARGE4, MARCH2) picked by rand()&3. TODO music. */
-  if (!(RB(0x939f) && RB(0x9355) == 1)) (void)(msc_rand() & 3);
+  /* music: cc22(DS:9350, 1) = ANTHEM.MUS before the first faceoff of the game (DS:939f set
+   * and period 1), else cc22(DS:adda[rand() & 3], 1): one of the 4 organ tunes. */
+  if (RB(0x939f) && RB(0x9355) == 1) music_cc22("ANTHEM.MUS", true);
+  else music_cc22(k_organ[msc_rand() & 3], true);
   f_0000_7602();
   f_0000_58f4(0);
   f_0000_58f4(1);
@@ -1005,7 +1023,7 @@ static void f_0000_93be(void) {
       } else {
         WB(DS_PHASE, 3);
         if (RB(0x53c5) == 0) {
-          /* cc22(DS:ad12, 0): drop sound/tune. TODO music */
+          music_cc22("FACEOFF.MUS", false);  /* cc22(DS:ad12, 0) */
           WB(0x53c5, 1);
         }
         if (RSB(0x53c6) >= 4) {
@@ -1506,7 +1524,7 @@ static bool f_0000_b7e1(unsigned side) {
 /* 0000:87f2 goal stats: scorer/assists of team `t` (DS:58fc/5900/5904), the
  * conceding goalie's goals against; plus an organ tune (music TODO). */
 static void f_0000_87f2(unsigned t) {
-  (void)(msc_rand() & 3);                /* cc22(DS:adda[rand&3], 0): organ tune. TODO music */
+  music_cc22(k_organ[msc_rand() & 3], false);  /* cc22(DS:adda[rand&3], 0): organ tune */
   unsigned sc = RW(0x58fc + 2 * t);
   if (sc) {
     unsigned s = f_0000_837e(sc);

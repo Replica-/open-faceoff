@@ -76,10 +76,26 @@ flat, so voices need no note offset.
   voices; put `--music opl` first for the GM bank). `SDL_LOGGING=app=debug` logs the MT-32 to GM
   mapping and the game voice assignments.
 
+## Match cues
+
+The match calls `0000:cc22(song, force)`: with `force` it stops the current song first, then plays
+the song only if nothing is still playing (so an unforced cue never cuts another one off).
+
+| When | Code | Song | force |
+|---|---|---|---|
+| Faceoff setup, first of the game | `0000:7276` | ANTHEM | 1 |
+| Faceoff setup, otherwise | `0000:7276` | `DS:adda[rand() & 3]`: MARCH1, CHARGE1, CHARGE4, MARCH2 (names at `DS:03ee`) | 1 |
+| Puck drop | `0000:9432` | FACEOFF (`DS:ad12`) | 0 |
+| Goal | `0000:87f2` (from goal_scored `b985`) | `DS:adda[rand() & 3]` | 0 |
+| Fight intro / fight / won / lost | `match_fight.c` | FGT_INTR, FIGHT, FGT_WIN, FGT_LOST | 1 |
+
+The port plays the faceoff, drop and goal cues once (`match_sim.c` `music_cc22`): they're 4-14 s
+stings, and a looped one would block the unforced cues after it. A goal comes about 10 s before the
+next faceoff, whose forced cue cuts off the longer goal tunes, as in the original.
+
 ## Not done yet
 
-- When each song plays (and whether it loops) depends on game logic that isn't reimplemented yet.
-  For now the shell is a jukebox: `M` plays the next track, `N` stops.
+- Whether the driver loops a song when it ends (`1c26:0894`'s second argument is 1 at every call).
 - Note volume to carrier level: the port uses libADLMIDI's default volume curve, not the driver's
   own. The driver's curve is in the note-on path that calls `1c26:11ae` and hasn't been traced yet.
 - The meaning of cmd 0's two unknown bytes (the second ranges 01-63h: maybe priority) and of the

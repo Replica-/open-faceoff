@@ -72,6 +72,11 @@ uint32_t team_text_color(uint32_t bg) {
   return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? 0x000000 : 0xffffff;
 }
 
+void team_colors_palette(int side, int first, uint32_t pal[256]) {
+  for (int i = 0; i < 256; i++) pal[i] = g_fb.palette[i];
+  for (int k = 0; k < TEAM_COLOR_COUNT && first + k < 256; k++) pal[first + k] = shade_of(s_side[side & 1], k);
+}
+
 void team_colors_apply(int team0, int team1, uint32_t pal0[256], uint32_t pal1[256]) {
   team_colors_choose(team0, team1);
   uint32_t *pal[2] = { pal0, pal1 };

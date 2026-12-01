@@ -22,5 +22,10 @@ void team_colors_apply(int team0, int team1, uint32_t pal0[256], uint32_t pal1[2
 uint32_t team_side_color(int side, int shade);
 void team_colors_choose(int team0, int team1);
 
+/* Side 0/1's sprite palette for a close-up view: the current g_fb.palette with its jersey
+ * ramp at `first`..`first`+5 (0x10 in the shot cam, 0x16 in the fight view) replaced by
+ * that side's shades. Uses the sides chosen by team_colors_apply / team_colors_choose. */
+void team_colors_palette(int side, int first, uint32_t pal[256]);
+
 /* Black or white, whichever reads better on `bg`. */
 uint32_t team_text_color(uint32_t bg);

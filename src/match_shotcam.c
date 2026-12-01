@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "assets.h"
+#include "team_colors.h"
 #include "video.h"
 
 #define RB(o)    ds_u8(o)
@@ -509,6 +510,8 @@ void f_0000_c0de(void) {
 /* --- 0000:4ffa shotcam_draw ------------------------------------------------------- */
 
 static int s_clip_y0, s_clip_y1 = VID_H; /* 0dfe:c2f4 set_clip_rows */
+static uint32_t s_team_pal[256];         /* port extra: jersey palette set by f_0000_2512 */
+static bool s_team_pal_on;
 
 /* 0dfe:c617 / c62a on the 320x200 screen (see match_fight.c) */
 static void screen_frame(int idx, int x, int y) {
@@ -521,16 +524,30 @@ static void screen_frame(int idx, int x, int y) {
   rx &= ~1;
   const uint8_t *remap = (RW(0x6030) == 0x994c && (s->flags & 0x8000)) ? &g_ds[0x994c] : NULL;
   int ox = VID_ORIGIN_X();
+  /* port extra: the team's own jersey palette where the original would remap */
+  if (s_team_pal_on && (s->flags & 0x8000)) sprite_set_palette(s_team_pal);
   sprite_blit(s, ox + rx, y - s->hot_y, f->mirrored, remap, ox, s_clip_y0, ox + VID_BASE_W, s_clip_y1);
+  sprite_set_palette(NULL);
 }
 
-/* 0000:2512 team_color_remap (MCGA), as in match_render.c (here DS:5681 == 1). */
+/* 0000:2512 team_color_remap (MCGA), as in match_render.c (here DS:5681 == 1). Port extra:
+ * with team colours on, the team's jersey palette (team_colors.c) instead of the remap. */
 static void f_0000_2512(unsigned rec) {
   WB(0xbad8, 0);
   WW(0x6030, 0);
+  s_team_pal_on = false;
   if (RSB(rec + 0x17) < 4) WB(0xbad8, 1);
   uint8_t team = RB(rec + 0x1d);
   if (team >= 2) return;
+  if (g_opt_team_colors) {
+    team_colors_palette(team, TEAM_COLOR_FIRST, s_team_pal);
+    /* SHOTCAM.PMS draws the two darkest jersey shades as 0x16/0x17 (same values as
+     * 0x10/0x11 in the rink palette); the original's remap misses them */
+    s_team_pal[0x16] = s_team_pal[TEAM_COLOR_FIRST];
+    s_team_pal[0x17] = s_team_pal[TEAM_COLOR_FIRST + 1];
+    s_team_pal_on = true;
+    return;
+  }
   if (RB(0x08fa + team) == 2) return;
   WW(0x6030, 0x994c);
   if (RB(0x5681) == 2) {
@@ -556,6 +573,7 @@ static void f_0000_503a(void) {
   f_0000_2512(bx);
   screen_frame(idx, RSW(0x566c) / 16, RSW(0x566e) / 16);
   WW(0x6030, 0);
+  s_team_pal_on = false;
 }
 
 /* 0000:50d8 the puck (not while the goalie holds it): net bulge, shadow, puck by depth */
@@ -580,15 +598,19 @@ static void f_0000_520a(void) {
   if (RSB(0x567e) < 0) return;
   f_0000_2512(RW(0x5952));
   unsigned di = RW(0x6030);
+  bool team_pal = s_team_pal_on;
   unsigned si = RW(RW(0x07c1 + 2u * RB(0x567d)) + 2u * RB(0x567c));
   int x0 = RW(0x566a) >> 4;
   for (int guard = 0; guard < 32; guard++, si += 6) {
     unsigned idx = RW(si);
     if (idx == 0) break;
-    WW(0x6030, (idx >= 0x0e && idx < 0x13) ? di : 0);
+    bool body = idx >= 0x0e && idx < 0x13;
+    WW(0x6030, body ? di : 0);
+    s_team_pal_on = body && team_pal;
     screen_frame((int)idx, (int16_t)(RSW(si + 2) + x0), (int16_t)(RSW(si + 4) + 0x4c));
   }
   WW(0x6030, 0);
+  s_team_pal_on = false;
 }
 
 /* 0dfe:b4a7: the picture mirrored left-right */
