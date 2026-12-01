@@ -922,8 +922,8 @@ static void lerp_word(const uint8_t *prev, unsigned ds_off, double alpha, int ju
 
 void match_render(const uint8_t *prev, double alpha) {
   if (!s_loaded) return;
-  if (alpha < 0) alpha = 0;
-  if (alpha > 1) alpha = 1;
+  if (alpha < -0.5) alpha = -0.5; /* a little before the current pair: extrapolated back (see sim_alpha) */
+  if (alpha > 1.5) alpha = 1.5;   /* ... or a little past it, before the timer delivers the next step */
   uint8_t *snap = &g_ds[DS_SNAPSHOT];
   uint8_t view = ds_u8(0x5681);
   if (view > 2) { /* 09c4 */

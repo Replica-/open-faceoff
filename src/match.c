@@ -76,13 +76,35 @@ void match_tick(void) {
 
 bool match_over(void) { return ds_u16(DS_MATCH_EXIT) != 0; }
 
-/* Progress from the current snapshot toward the next sim step, for interpolation. */
-static double sim_alpha(void) { return ds_u16(DS_SIM_ACC) / 65536.0; }
+/* Progress from the current snapshot toward the next sim step, for interpolation, at the
+ * displayed moment: tick_alpha (0..1) of the way from this 60 Hz tick to the next.
+ *
+ * DS:5b02 alone moves in whole timer interrupts (2 or 3 per tick), so it would make motion
+ * step unevenly (e.g. 8, 12, 8, 12 units a frame). Instead, work out the accumulator at the
+ * exact time: the interrupt that carried the tick came DS:5b0a/0x6975 of an interrupt
+ * period after the tick's ideal time (when the 60 Hz accumulator crossed 65536), so take
+ * that much step back off; then add the time since the tick (145.65 interrupts a second at
+ * 60.0075 ticks a second). Below 0 means a step fired in that overshoot: the moment is
+ * still in the previous pair, which is approximated by extrapolating the new pair back
+ * (the renderer allows down to -0.5), so a frame is never held. */
+static double sim_alpha(double tick_alpha) {
+  double step = ds_u16(DS_SIM_STEP);
+  if (ds_u8(DS_PHASE) == 1) step = (double)((ds_u16(DS_SIM_STEP) << 1) & 0xffff);
+  double per_tick = 65536.0 / 0x6975;           /* interrupts per 60 Hz tick: 2.4275 */
+  double overshoot = ds_u16(DS_TICK_ACC) / (double)0x6975;
+  double acc = ds_u16(DS_SIM_ACC) + step * (tick_alpha * per_tick - overshoot);
+  if (!ds_u8(DS_SIM_ENABLED)) acc = ds_u16(DS_SIM_ACC);
+  /* Above 65536: the moment is past this pair, but the step comes only with the next
+   * interrupt; extrapolated forward the same way (up to 1.5). */
+  return acc / 65536.0;
+}
 
 /* --no-interp: show each sim step as it is (like the original, ~9 frames a second in play). */
 bool g_opt_interpolate = true;
 
-void match_draw(void) { match_render(s_prev, g_opt_interpolate ? sim_alpha() : 1.0); }
+void match_draw(double tick_alpha) {
+  match_render(s_prev, g_opt_interpolate ? sim_alpha(tick_alpha) : 1.0);
+}
 
 /* Debug: the sim state as text (headless --dump-players). */
 void match_dump(void) {

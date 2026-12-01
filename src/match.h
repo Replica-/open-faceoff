@@ -73,7 +73,7 @@ int  msc_rand(void);             /* 1c26:1d12, Microsoft C rand() */
 void match_begin(void);          /* after match_sim_setup: reset the timer emulation, first snapshot */
 void match_tick(void);           /* one 60 Hz game tick: emulated timer interrupts + snapshot */
 bool match_over(void);           /* DS:baa0 */
-void match_draw(void);           /* render with interpolation */
+void match_draw(double tick_alpha); /* render with interpolation; tick_alpha: 0..1 toward the next 60 Hz tick */
 extern bool g_opt_interpolate;   /* --no-interp turns it off */
 void match_sdl_key(int sdl_scancode, bool down); /* key matrix from SDL key events */
 void match_dump(void);           /* log the sim state (debug / headless tests) */

@@ -362,7 +362,7 @@ void game_render(double alpha) {
   case G_TITLE: intro_render(alpha); break;
   case G_DEMO: case G_MATCH:
     if (s_pregame) draw_menu_backdrop();  /* no rink yet: the menus open over the menu screen */
-    else match_draw();
+    else match_draw(alpha);
     match_frame_draw();
     break;
   case G_MENU:
