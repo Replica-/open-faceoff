@@ -104,6 +104,11 @@ against the shipped `.BIN` files and the Python reference output).
 | `docs/screenshots/` | Screenshots for this page (headless captures) |
 | `game/` | Original DOS files (local only) |
 
+## License
+
+The port's source code is licensed under the [GNU GPL v3](LICENSE). This does not cover the
+original game's files, which you need your own copy of.
+
 ## Original files
 
 See [docs/formats.md](docs/formats.md). Run `python tools/inventory.py` for a per-file summary.
